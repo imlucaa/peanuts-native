@@ -649,11 +649,9 @@ fn blocks(
                 head = true;
             }
             OP_SELECTION_MERGE => {}
-            _ if is_term(op) => {
-                if !head {
-                    if let Some(p) = plan(m, ids, helpers, any, (first, i)) {
-                        found.insert(first, (label, p));
-                    }
+            _ if is_term(op) && !head => {
+                if let Some(p) = plan(m, ids, helpers, any, (first, i)) {
+                    found.insert(first, (label, p));
                 }
             }
             _ => {}

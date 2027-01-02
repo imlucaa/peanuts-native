@@ -536,6 +536,7 @@ pub(crate) mod tests {
     }
 
     /// A table that makes `after` of `before`.
+    #[allow(dead_code)]
     pub fn table(before: &[u32], after: &[u32]) -> ShaderEditTable {
         let row = (
             words_to_le_bytes(before),
