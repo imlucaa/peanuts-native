@@ -113,7 +113,8 @@ const IMAGES: u8 = 2;
 ///
 /// Two buffers may be the same memory, as may a buffer and a raw address: any buffer that is read counts with any that is
 /// written, and likewise images. A texture read does not count, though the texture may be the image that is written: it
-/// comes from a cache that sees no write before a barrier, so nothing can wait by it.
+/// comes from a cache that need not show a write before a barrier, so a shader that waits by it is not safe on the
+/// console either.
 #[derive(Default)]
 struct Block {
     label: u32,

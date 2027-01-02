@@ -322,6 +322,8 @@ fn a_dispatch_gets_the_merged_pipeline_and_its_own_when_there_is_none() {
                     .unwrap();
                 let said = String::from_utf8_lossy(&out.stderr);
                 assert!(out.status.success(), "DM_VK_CS_MERGE={value}: {said}");
+                let ran = String::from_utf8_lossy(&out.stdout);
+                assert!(ran.contains("1 passed"), "no test ran in the child: {ran}");
             }
         }
     }
