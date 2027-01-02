@@ -278,6 +278,7 @@ public final class OfficialTurnipStore {
         OfficialTurnipState state = loadState(c);
         if (!state.activeDir.isEmpty()) return null;
         if (Prefs.officialTurnipMigrated(c)) return null;
+        if (Prefs.of(c).contains("gpu_driver")) return null;
         String currentPick = Prefs.of(c).getString("gpu_driver", "");
         if (!currentPick.isEmpty()) return null;
 
@@ -294,7 +295,9 @@ public final class OfficialTurnipStore {
             GpuDriver.Info installed = install(c, remote.tag, remote.manifest, entry, url);
             synchronized (LOCK) {
                 // Re-check under LOCK so an explicit user choice made during download is never overwritten.
-                if (!Prefs.officialTurnipMigrated(c) && Prefs.of(c).getString("gpu_driver", "").isEmpty()) {
+                if (!Prefs.officialTurnipMigrated(c)
+                        && !Prefs.of(c).contains("gpu_driver")
+                        && Prefs.of(c).getString("gpu_driver", "").isEmpty()) {
                     Prefs.setOfficialTurnipMigrated(c);
                     Prefs.of(c).edit().putString("gpu_driver", GpuDriver.OFFICIAL_TURNIP).commit();
                 }
@@ -303,6 +306,16 @@ public final class OfficialTurnipStore {
         } catch (IOException | RuntimeException e) {
             return null;
         }
+    }
+
+    /**
+     * Cold-start hook for eligible Adreno devices: installs once when no official install or
+     * explicit driver choice exists, then checks for a newer release without auto-updating.
+     */
+    public static Status startupCheck(Context c) {
+        if (!isEligible(c)) return null;
+        firstTimeInstallIfEligible(c);
+        return status(c, true);
     }
 
     /** Marks the active official Turnip install as launching so a crash before clean stop increments its failure count. */

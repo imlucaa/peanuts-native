@@ -77,8 +77,18 @@ class OfficialTurnipJvm(unittest.TestCase):
         gc_at = ma.index('OfficialTurnipStore.gcOldDirs(this);')
         self.assertLess(rec_at, gc_at)
         self.assertIn('if (!currentPick.isEmpty()) return null;', store)
+        self.assertIn('if (Prefs.of(c).contains("gpu_driver")) return null;', store)
+        self.assertIn('public static Status startupCheck(Context c)', store)
+        self.assertIn('OfficialTurnipStore.startupCheck(', ma)
+        self.assertIn('re-prepares shader caches across all games', ma)
+        self.assertIn('"Update now"', ma)
+        self.assertIn('"Later"', ma)
+        self.assertIn('"Skip " + updateLabel', ma)
         self.assertIn('Prefs.dismissOfficialTurnipTag(c, "")', store)
         self.assertIn('Prefs.dismissOfficialTurnipTag(c, tag)', store)
+        df = (app_src / 'app/DriverFetch.java').read_text(encoding='utf-8')
+        repos_block = df.split('public static final String[][] REPOS = {', 1)[1].split('};', 1)[0]
+        self.assertNotIn('davdxpx/peanuts-turnip', repos_block)
         rec = (app_src / 'app/Recommend.java').read_text(encoding='utf-8')
         self.assertIn('OFFICIAL_TURNIP = ":official-turnip";', rec)
 

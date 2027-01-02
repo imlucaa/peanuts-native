@@ -86,7 +86,10 @@ public final class MainActivity extends Activity {
         if (saved == null) { setIntent(gated(getIntent())); fromIntent(getIntent()); if (!dev.peanuts.GameReturn.back(this, getIntent())) dev.peanuts.users.WhoPlaysActivity.appOpened(this, getIntent()); /* Home made anew by the app's icon while a game runs (GameReturn); else, opened by the icon, "Who's playing?" first with two users or more (dev.peanuts.users) */ }   // start() reads no_pause from getIntent() too
         SiteUpload.kickIfWaiting(this);   // a report that waited through a restart goes now (peanuts-native.dev, off unless the build has it)
         SiteReports.appOpened(this);   // My reports and the account's badges asked again, once a process (off unless the build has it)
-        GpuGl.probe(this, () -> { if (!isFinishing() && settingsGame != null) gameSettingsAgain(); });   // the GPU's name and, before any readiness check, the system driver's facts for the recommendations
+        GpuGl.probe(this, () -> {
+            if (!isFinishing() && settingsGame != null) gameSettingsAgain();
+            checkOfficialTurnipOnStart();
+        });   // the GPU's name and, before any readiness check, the system driver's facts for the recommendations
         OfficialTurnipStore.reconcilePending(this);
         OfficialTurnipStore.gcOldDirs(this);
         Updater.onStart(this);   // the release app: a newer release on GitHub opens the update popup (once per process start: not on a resume or a rotation)
@@ -2001,6 +2004,39 @@ public final class MainActivity extends Activity {
         return new String[] {"Landscape: the game window stays horizontal on a phone", "Landscape (fixed): the game window keeps one landscape side and never flips",
                 "Reverse landscape (fixed): the game window keeps the other landscape side and never flips", "Automatic: the game follows the phone's rotation, portrait too"}[r];
     }
+    private static boolean officialStartupChecked;
+
+    private void checkOfficialTurnipOnStart() {
+        if (officialStartupChecked) return;
+        officialStartupChecked = true;
+        android.content.Context app = getApplicationContext();
+        Thread t = new Thread(() -> {
+            OfficialTurnipStore.Status s;
+            try { s = OfficialTurnipStore.startupCheck(app); }
+            catch (RuntimeException e) { android.util.Log.w("nxnative", "official turnip startup: " + e); return; }
+            if (s == null || !s.shouldPromptUpdate || s.updateTag.isEmpty()) return;
+            runOnUiThread(() -> showOfficialUpdatePrompt(s));
+        }, "peanuts-official-turnip-start");
+        t.setDaemon(true);
+        t.start();
+    }
+
+    private void showOfficialUpdatePrompt(OfficialTurnipStore.Status s) {
+        if (isFinishing() || isDestroyed() || s == null || !s.shouldPromptUpdate || s.updateTag.isEmpty()) return;
+        String updateLabel = OfficialTurnipStore.displayTag(s.updateTag);
+        String activeLabel = OfficialTurnipStore.displayTag(s.activeTag);
+        StringBuilder msg = new StringBuilder();
+        if (!activeLabel.isEmpty()) msg.append("Installed: ").append(activeLabel).append(".\n\n");
+        msg.append("Updating re-prepares shader caches across all games on their next start. Your previous version stays available for rollback in Details.");
+        new dev.peanuts.ui.Sheet(this)
+                .setTitle("Peanuts Turnip " + updateLabel + " available")
+                .setMessage(msg.toString())
+                .setPositiveButton("Update now", (d, w) -> dev.peanuts.ui.DriverActivity.open(this))
+                .setNegativeButton("Later", null)
+                .setNeutralButton("Skip " + updateLabel, (d, w) -> OfficialTurnipStore.dismissUpdate(this, s.updateTag))
+                .show();
+    }
+
     /** A default's choice in Settings (no "Default" entry: this is the default) */
     private void pick(String title, String[] items, int cur, java.util.function.IntConsumer set) {
         new dev.peanuts.ui.Sheet(this).setTitle(title).setSingleChoiceItems(items, cur, (d, w) -> { set.accept(w); refreshSettings(); d.dismiss(); }).setNegativeButton("Cancel", null).show();
