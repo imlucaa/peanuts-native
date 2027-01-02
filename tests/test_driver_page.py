@@ -1,5 +1,5 @@
 """Settings › GPU driver as a Peanuts page (dev.peanuts.ui.DriverActivity): which Adreno a driver file is made for (DriverMatch, on the JVM with
-app/src/jvmtest's DriverMatchJvmTest; skipped without a JDK), and the wiring: the two hooks in MainActivity and the manifest entry, every
+app/src/jvmtest's DriverMatchJvmTest; skipped without a JDK), and the wiring: the hooks in MainActivity and the manifest entry, every
 install through upstream's GpuDriver.install (DriverPort), no network before a source's page opens."""
 import re
 import shutil
@@ -29,7 +29,7 @@ class Wiring(unittest.TestCase):
     def test_hooks(self):
         main = MAIN.read_text(encoding='utf-8')
         hooks = [l for l in main.splitlines() if 'DriverActivity.open(this)' in l]
-        self.assertEqual(len(hooks), 2, 'the Settings row and the Readiness check open the page')
+        self.assertEqual(len(hooks), 3, 'the Settings row, the Readiness check, and the Official Turnip update prompt open the page')
         self.assertNotIn('GpuDriver.dialog(this, PICK_DRIVER)', main)
         self.assertRegex(MANIFEST.read_text(encoding='utf-8'), r'<activity android:name="dev\.peanuts\.ui\.DriverActivity"[^\n]*android:exported="false"')
 
