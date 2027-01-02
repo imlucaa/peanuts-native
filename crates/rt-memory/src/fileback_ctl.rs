@@ -170,6 +170,16 @@ mod sys {
     const O_TMPFILE: i32 = 0o20_000_000 | libc::O_DIRECTORY;
     const SEEK_DATA: i32 = 3;
     const SEEK_HOLE: i32 = 4;
+    const MREMAP_MAYMOVE: i32 = 1;
+    const MREMAP_FIXED: i32 = 2;
+    const SYNC_FILE_RANGE_WAIT_BEFORE: u32 = 1;
+    const SYNC_FILE_RANGE_WRITE: u32 = 2;
+    const SYNC_FILE_RANGE_WAIT_AFTER: u32 = 4;
+
+    #[cfg(any(target_os = "linux", target_os = "android"))]
+    unsafe fn raw_sync_file_range(fd: i32, off: u64, len: u64, flags: u32) -> libc::c_long {
+        unsafe { libc::syscall(libc::SYS_sync_file_range, fd, off as i64, len as i64, flags) }
+    }
 
     pub fn open_backing(dir: &str) -> Result<i32, i32> {
         let dir_c = CString::new(dir).map_err(|_| libc::ENOENT)?;
@@ -210,9 +220,9 @@ mod sys {
         let off = *next;
         let aligned = (n + VKFB_PG - 1) & !(VKFB_PG - 1);
         let end = off.checked_add(aligned).ok_or(libc::EFBIG)?;
-        #[cfg(target_os = "linux")]
+        #[cfg(any(target_os = "linux", target_os = "android"))]
         let rc = unsafe { libc::fallocate(fd, 0, off as libc::off_t, (end - off) as libc::off_t) };
-        #[cfg(not(target_os = "linux"))]
+        #[cfg(not(any(target_os = "linux", target_os = "android")))]
         let rc = unsafe { libc::ftruncate(fd, end as libc::off_t) };
         if rc != 0 {
             let err = std::io::Error::last_os_error()
@@ -231,7 +241,7 @@ mod sys {
         if fd < 0 || n == 0 {
             return;
         }
-        #[cfg(target_os = "linux")]
+        #[cfg(any(target_os = "linux", target_os = "android"))]
         unsafe {
             let _ = libc::fallocate(
                 fd,
@@ -240,7 +250,7 @@ mod sys {
                 n as libc::off_t,
             );
         }
-        #[cfg(not(target_os = "linux"))]
+        #[cfg(not(any(target_os = "linux", target_os = "android")))]
         {
             let _ = (fd, off, n);
         }
@@ -276,16 +286,11 @@ mod sys {
     }
 
     pub fn sync_write(fd: i32, off: u64, len: u64) {
-        #[cfg(target_os = "linux")]
+        #[cfg(any(target_os = "linux", target_os = "android"))]
         unsafe {
-            let _ = libc::sync_file_range(
-                fd,
-                off as libc::off64_t,
-                len as libc::off64_t,
-                libc::SYNC_FILE_RANGE_WRITE,
-            );
+            let _ = raw_sync_file_range(fd, off, len, SYNC_FILE_RANGE_WRITE);
         }
-        #[cfg(not(target_os = "linux"))]
+        #[cfg(not(any(target_os = "linux", target_os = "android")))]
         {
             let _ = (fd, off, len);
         }
@@ -344,7 +349,7 @@ mod sys {
         }
     }
 
-    #[cfg(target_os = "linux")]
+    #[cfg(any(target_os = "linux", target_os = "android"))]
     fn raw_mremap_to(from: *mut u8, n: usize, to: usize) -> *mut u8 {
         let r = unsafe {
             libc::syscall(
@@ -352,7 +357,7 @@ mod sys {
                 from as usize,
                 n,
                 n,
-                libc::MREMAP_MAYMOVE | libc::MREMAP_FIXED,
+                MREMAP_MAYMOVE | MREMAP_FIXED,
                 to,
             )
         };
@@ -370,58 +375,66 @@ mod sys {
     }
 
     fn move_mapping(t: *mut u8, lo: u64, n: usize) -> (i32, i32) {
-        #[cfg(target_os = "linux")]
-        let res = raw_mremap_to(t, n, lo as usize);
-        #[cfg(not(target_os = "linux"))]
-        let res = libc::MAP_FAILED.cast::<u8>();
-        if res != libc::MAP_FAILED.cast::<u8>() {
-            return (0, 0);
+        #[cfg(not(any(target_os = "linux", target_os = "android")))]
+        {
+            let _ = lo;
+            unsafe {
+                libc::syscall(libc::SYS_munmap, t as usize, n);
+            }
+            return (-libc::ENOSYS, 0);
         }
-        let err = std::io::Error::last_os_error()
-            .raw_os_error()
-            .unwrap_or(libc::EIO);
-        let mut lost = 0i32;
-        if !is_mapped(lo, n) {
-            lost = 1;
-            let q = raw_mmap(
-                lo as usize,
-                n,
-                libc::MAP_PRIVATE | libc::MAP_ANONYMOUS | libc::MAP_FIXED,
-                -1,
-                0,
-            );
-            if q != core::ptr::with_exposed_provenance_mut::<u8>(lo as usize) {
-                let err2 = std::io::Error::last_os_error()
-                    .raw_os_error()
-                    .unwrap_or(libc::EIO);
-                unsafe {
-                    libc::syscall(libc::SYS_munmap, t as usize, n);
+        #[cfg(any(target_os = "linux", target_os = "android"))]
+        {
+            let res = raw_mremap_to(t, n, lo as usize);
+            if res != libc::MAP_FAILED.cast::<u8>() {
+                return (0, 0);
+            }
+            let err = match std::io::Error::last_os_error().raw_os_error() {
+                Some(e) if e != 0 => e,
+                _ => libc::EIO,
+            };
+            let mut lost = 0i32;
+            if !is_mapped(lo, n) {
+                lost = 1;
+                let q = raw_mmap(
+                    lo as usize,
+                    n,
+                    libc::MAP_PRIVATE | libc::MAP_ANONYMOUS | libc::MAP_FIXED,
+                    -1,
+                    0,
+                );
+                if q != core::ptr::with_exposed_provenance_mut::<u8>(lo as usize) {
+                    let err2 = match std::io::Error::last_os_error().raw_os_error() {
+                        Some(e) if e != 0 => e,
+                        _ => libc::EIO,
+                    };
+                    unsafe {
+                        libc::syscall(libc::SYS_munmap, t as usize, n);
+                    }
+                    return (-err2, -1);
                 }
-                return (-err2, -1);
+                unsafe {
+                    core::ptr::copy_nonoverlapping(t, q, n);
+                }
             }
             unsafe {
-                core::ptr::copy_nonoverlapping(t, q, n);
+                libc::syscall(libc::SYS_munmap, t as usize, n);
             }
+            (-err, lost)
         }
-        unsafe {
-            libc::syscall(libc::SYS_munmap, t as usize, n);
-        }
-        (-err, lost)
     }
 
     fn drop_copied(fd: i32, off: u64, t: *mut u8, a: u64, b: u64) {
         if b <= a {
             return;
         }
-        #[cfg(target_os = "linux")]
+        #[cfg(any(target_os = "linux", target_os = "android"))]
         unsafe {
-            let _ = libc::sync_file_range(
+            let _ = raw_sync_file_range(
                 fd,
-                (off + a) as libc::off64_t,
-                (b - a) as libc::off64_t,
-                libc::SYNC_FILE_RANGE_WAIT_BEFORE
-                    | libc::SYNC_FILE_RANGE_WRITE
-                    | libc::SYNC_FILE_RANGE_WAIT_AFTER,
+                off + a,
+                b - a,
+                SYNC_FILE_RANGE_WAIT_BEFORE | SYNC_FILE_RANGE_WRITE | SYNC_FILE_RANGE_WAIT_AFTER,
             );
             let _ = libc::madvise(
                 t.add(a as usize).cast::<c_void>(),
@@ -435,7 +448,7 @@ mod sys {
                 libc::POSIX_FADV_DONTNEED,
             );
         }
-        #[cfg(not(target_os = "linux"))]
+        #[cfg(not(any(target_os = "linux", target_os = "android")))]
         {
             let _ = (fd, off, t, a, b);
         }
@@ -1309,6 +1322,21 @@ mod tests {
             }
             libc::close(fd);
             libc::munmap(p, (4 * VKFB_PG) as usize);
+        }
+    }
+
+    #[test]
+    fn linux_cfg_blocks_also_cover_android() {
+        let src = include_str!("fileback_ctl.rs");
+        for (idx, line) in src.lines().enumerate() {
+            let t = line.trim();
+            if t.starts_with("#[cfg(") && t.contains("target_os = \"linux\"") {
+                assert!(
+                    t.contains("target_os = \"android\""),
+                    "fileback_ctl.rs:{} gates on Linux without Android: {t}",
+                    idx + 1
+                );
+            }
         }
     }
 }
