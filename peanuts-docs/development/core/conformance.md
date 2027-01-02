@@ -292,14 +292,14 @@ When a conformance scenario fails or degrades, the scenario ID and `detail` stri
 | Failing Scenario | Diagnostic `detail` Clues | Engine Subsystem & Investigation Path |
 |---|---|---|
 | `hal.probe` | `no Vulkan library`, `vkCreateInstance`, `truncated` | `rt-vk-backend diag/host/readiness.rs`: driver loader failure, missing Vulkan ICD, or oversized extension list (`> 131072` B) |
-| `hal.adaptive` | `bcn_mask mismatch`, `adapt step* failed` | `crates/rt-gpu-hal` (`hal.rs`, `adaptive.rs`) and `vka_hal.c`: FFI struct layout or hysteresis regression |
+| `hal.adaptive` | `bcn_mask mismatch`, `adapt step* failed` | `crates/rt-gpu-hal` (`hal.rs`, `adaptive.rs`, `live.rs`): FFI struct layout or hysteresis regression |
 | `mem.alias` | `vka_addr failed`, `ok1/m1/ok2/m2` mismatch | `crates/rt-vk-backend/src/memory/shadow.rs` (`ShadowBufferPool`), `crates/rt-memory/src/dirty/host.rs` write-protect re-arming, or `vka_mem.c` FD/placed alias |
 | `mem.leak_10k` | `placed_delta > 0` or `rss_delta > 4.0 MiB` | `vka_mem.c` / `vka_tex.c`: leaked pool registration or Vulkan memory allocation per `tex_t` lifecycle |
 | `tex.rgba_bcn` | `rgba8 failed`, `BC1 draw failed`, `diff > 2` | `vka_tex.c` format table or `crates/rt-texture/src/bcn.rs` software decoder / staging upload |
 | `tex.rt_linger` | `bad > 0` or `rss_delta > 8.0 MiB` | `vka_tex.c` texture lingering / `mtl_tex_release` deferred destruction or alias reclamation |
 | `rg.coalesce` | `rp > 1` or `bar_kept != 3` | `vka_draw.c` / `vka_exec.c`: accidental RenderPass split or dropped `DM_VK_BAR_KEEP` optimization |
 | `perf.soak` | `timed_out=1`, `slope_rss > 2.0 MiB`, `rss_delta > 12.0 MiB` | `vka_dev.c` queue submission hang, per-frame descriptor/buffer leak, or GPU thermal stall |
-| `fg.chain_smoke` | `dummy=0`, `slabs > 8`, `pcache_hits < 22/22` | `lsfg_chain.c`: broken 1x1 dummy descriptor fallback, `lslab` pool overflow, or `g_pcache` eviction |
+| `fg.chain_smoke` | `dummy=0`, `slabs > 8`, `pcache_hits < 22/22` | `crates/rt-vk-backend/src/framegen/lsfg31_chain.rs`: broken 1x1 dummy descriptor fallback, slab pool overflow, or `G_PCACHE` eviction |
 | `gfx.clear.readback` | `full_px_diff > 1`, `scissor_px_diff > 1`, `readback_ok == 0`, `fence=timed out` | `crates/rt-vk-backend/src/exec/clears.rs` (`color`, `outside`, `scissored`) or `crates/rt-gpu-hal/src/clear_readback.rs` RGBA8 comparator |
 
 ## Contributor and community test workflow

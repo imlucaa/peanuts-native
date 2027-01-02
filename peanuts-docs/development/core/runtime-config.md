@@ -1,6 +1,6 @@
 # Runtime Configuration, Live Controls, and Universal Epoch Gates
 
-Peanuts Native consolidates startup configuration parsing, typed subsystem policies, lock-free live UI controls, pre-cached string lookups, and cross-subsystem compatibility gates inside `crates/rt-config`, published to C/C++ through [engine/include/pn_engine_config.h](../../../engine/include/pn_engine_config.h) and held for the Vulkan replay by `crates/rt-vk-backend/src/runtime_config.rs`. `engine/gfx/vk_android/vka_rt_config.c` only hands it the game profile's values, which are C macros.
+Peanuts Native consolidates startup configuration parsing, typed subsystem policies, lock-free live UI controls, pre-cached string lookups, and cross-subsystem compatibility gates inside `crates/rt-config`, published to C/C++ through [engine/include/pn_engine_config.h](../../../engine/include/pn_engine_config.h) and held for the Vulkan replay by `crates/rt-vk-backend/src/runtime_config.rs`. `engine/gfx/vk_android/vka_dev.c` hands it the game profile's values, which are C macros.
 
 ```text
   Process Env / .pnk profile/runtime.toml (profile.bin) / PnLaunchSession
@@ -58,7 +58,7 @@ Under `engine/gfx/` and `engine/host/` no env read is left outside the four allo
 - **Rust runtime crates**: discovers every `.rs` source under `crates/rt-*` except `crates/rt-config/` (`13` files across `rt-gpu-hal`, `rt-framegen`, and `rt-companion`) and fails on any `std::env::var`, `env::var_os`, or `env::vars*` usage.
 - **C/C++ sources, deny-by-default**: every `.c`, `.cc`, `.cpp`, `.h`, `.hpp`, and `.inc` file under `engine/gfx/` and `engine/host/` is checked without a list (`DENY_ROOTS`), plus the Peanuts host services, coop, net, profile, and mod library files named in `MIGRATED_C_FILES` (`engine/peanuts/`, `engine/mods/`). After stripping comments and string literals (`CodeStripper`) it rejects any `getenv()`, `secure_getenv()`, or `VKA_ENV*` call.
 - **The `VKA_ENV` boundary**: `vka.h` (declares the cached readers and their macros) and `rt-vk-backend` `diag/host/live.rs` (implements them on `pn_rt_env_get`) may use the `VKA_ENV` kind; `getenv()` stays forbidden there.
-- **Allowlist**: exceptions live in `scripts/hotpath_env_allowlist.tsv` (`<path or glob>` TAB `<reason>`, at most 20 entries): unit tests (`engine/**/tests/**`), the conformance runner (`rt-vk-backend diag/host/conformance.rs`), the driver loader (`vka_driver.c`: it opens the driver before rt-config exists and sets Turnip's `FD_DEV_FEATURES`), and the replay tool (`rt-vk-backend diag/host/frame_replay.rs`). An entry that matches no checked file, or a file without an env read left, fails the check, so the list only shrinks. The run ends with `allowlist <n>/20 entries`.
+- **Allowlist**: exceptions live in `scripts/hotpath_env_allowlist.tsv` (`<path or glob>` TAB `<reason>`, at most 20 entries): unit tests (`engine/**/tests/**`), the conformance runner (`rt-vk-backend diag/host/conformance.rs`), the driver loader (`rt-vk-backend custom_driver/loader.rs`: it opens the driver before rt-config exists and sets Turnip's `FD_DEV_FEATURES`), and the replay tool (`rt-vk-backend diag/host/frame_replay.rs`). An entry that matches no checked file, or a file without an env read left, fails the check, so the list only shrinks. The run ends with `allowlist <n>/20 entries`.
 
 ## `PnEngineConfig` C99 ABI architecture
 
@@ -101,14 +101,14 @@ typedef struct PnEngineConfig {
     struct PnPowerPolicyConfig power;      /* gpu_floor*, adpf, thermal_cap_30fps */
     struct PnActiveFeatures features;      /* 8 opt-in feature booleans (all false) */
     struct PnDebugConfig debug;            /* 64-bit flags + any_active fast guard */
-    struct PnVulkanDevConfig dev;          /* vka_dev.c / rt-vk-backend diag/host/perf / vka_worker.c */
+    struct PnVulkanDevConfig dev;          /* vka_dev.c / rt-vk-backend diag/host/perf, replay_worker.rs */
     struct PnPresentConfig present;        /* vka_present.c */
-    struct PnPsoConfig pso;                /* vka_pso.c / vka_shlib.c */
+    struct PnPsoConfig pso;                /* rt-vk-backend diag/host/replay_pipelines.rs / rt-pso */
     struct PnDrawConfig draw;              /* vka_draw.c */
     struct PnTexConfig tex;                /* vka_tex.c */
     struct PnExecConfig exec;              /* vka_exec.c / rt-vk-backend diag/host/nanscan.rs */
     struct PnMemConfig mem;                /* vka_mem.c / vka_fd_alias.h */
-    struct PnShaderConfig shader;          /* vka_shader.c / vka_spvpatch.c */
+    struct PnShaderConfig shader;          /* rt-vk-backend diag/host/replay_shaders.rs / rt-pso */
 } PnEngineConfig;
 ```
 
@@ -153,7 +153,7 @@ Startup-immutable Vulkan replay switches live in eight C99 sub-structs inside `P
    - `AUTO_ENV_KEYS` bit assignments (`0..22` in `auto_env_set_mask`): `DM_VK_MESH`, `DM_VK_VIN_DYN`, `DM_VK_PREWARM`, `DM_VK_DYN_FILTER`, `DM_VK_DEPTH_ONLY_BLEND`, `DM_VK_DESC_LOCK`, `DM_VK_PSO_SLOTS`, `DM_VK_PRESENT_GATE_WAIT`, `DM_VK_ZSHARE_MAX_MB`, `DM_VK_FSR3_WAVE`, `DM_VK_SUBGROUP_GS`, `DM_VK_SHUFFLE_LDS`, `DM_VK_QUAD_SHFL`, `DM_VK_CS_WARM`, `DM_VK_PUSH_DELTA`, `DM_VK_ONE_LANE`, `DM_VK_GS_FILL`, `DM_VK_IMG_DECL`, `DM_VK_VIN_SCALED_CVT`, `DM_VK_SUBGROUP_PIN`, `DM_VK_MESH_PREPASS_SKIP`, `DM_VK_PUSH_DESC`, `DM_VK_PRESENT_QUEUE`.
 2. **`PnPresentConfig` (`vka_present.c`)**:
    - `selftest_frames` (`0`), `swap_rb` (`-1` profile `DM_GAME_SWAP_RB` or `0`), `test_hang_mode` (`0` off, `1` next fence, `2` unreachable), `test_hang_at` (`600`), `dm_fps` (`30`, `60`, or `0`), `tl_no_prewait` (`false`).
-3. **`PnPsoConfig` (`vka_pso.c`, `vka_shlib.c`)**:
+3. **`PnPsoConfig` (`rt-vk-backend diag/host/replay_pipelines.rs`, `rt-pso shader_library.rs`)**:
    - Pipeline cache and prewarm: `pcache_keep_pct` (`50`), `pcache_disabled` (`false`), `prewarm` (`-1` auto `V.qcom_old ? 0 : 4`, `0..4`), `prewarm_seed` (`true`), `prewarm_max` (`8192`), `prewarm_mem_mb` (`2048`), `prewarm_why` (`64`), `shaderwatch` (`false`), `glslc_capture` (`false`), `adapt` (`1`).
    - Shader-parts preparation and compute lanes: `depth_only_blend` (`-1`), `cs_warm` (`-1` auto `Turnip`), `cs_warm_max` (`256`), `cs_warm_stop_ms` (`1000`), `pso_async` (`0..=4`, default `0`), `pso_link_now` (`true`), `pso_prep` (`1`), `pso_prep_cover` (`true`), `pso_prep_depth0` (`-1`), `pso_parts_keep_mb` (`640`), `pso_parts_delta` (`true`), `pso_prep_guard` (`true`), `pso_prep_min_avail_mb` (`1024`), `pso_prep_threads` (`4`), `cs_lane` (`2`), `cs_lane_mem_mb` (`1024`).
 4. **`PnDrawConfig` (`vka_draw.c`)**:
@@ -165,7 +165,7 @@ Startup-immutable Vulkan replay switches live in eight C99 sub-structs inside `P
    - `nanscan_serial` (`0`), `nanscan_fs` (`0`), `nanscan_from_frame` (`-1`), `skip_warn_pct` (`5`), `ts_log` (`0`), `rc_log_lines` (`0`), `nanscan_level` (`0..=2`), `nanscan_big_bits` (`0.0`), `nanscan_lines` (`0` -> `200`), `nanscan_step` (`64`), `nanscan_draws_from` (`0`), `nanscan_draws_to` (`u32::MAX`), `occlusion` (`true`), `mesh_scan_always` (`false`).
 7. **`PnMemConfig` (`vka_mem.c`, `vka_fd_alias.h`)**:
    - `mem_fileback_ram_gb` (`9`), `place_part_mb` (`1024`), `giveback_async` (`-1`), `mem_fileback` (`-1`), `placed` (`true`), `prefault` (`true`), `release_part` (`true`), `defer_free` (`false`), `lc_global` (`true`), `vwin` (`true`), `fd_alias` (`true`), `pool_blocks` (`true`).
-8. **`PnShaderConfig` (`vka_shader.c`, `vka_spvpatch.c`)**:
+8. **`PnShaderConfig` (`rt-vk-backend diag/host/replay_shaders.rs`, `rt-pso`)**:
    - `one_lane_keys[16]`, `one_lane_mode` (`0`), `one_lane_nkeys` (`0`), `subgroup_pin` (`-1`), `subgroup_gs` (`-1`), `shuffle_lds` (`-1`), `i64_addr_lower` (`-1`), `tex_dyn` (`-1`), `gs_fill` (`-1`), `quad_shfl` (`-1`), `guarded_log2` (`-1`), `vs_layer` (`-1`), `msaa_down` (`0`), `precise_pos` (`-1`), `quad_deriv` (gate `VkQuadDeriv`), `img_decl` (`-1`), `one_lane_base` (`true`), `shlib_check` (`false`), `table_pool` (`true`), `cs_img_ubo` (`true`), `fout_comps` (`true`), `gs_claim` (`true`), `demote_kill` (`true`), `pool_relay` (`0`; `DM_VK_POOL_RELAY`: a vertex module's pool reads relayed through the pixel stage on a device without vertex-pipeline stores), `alpha_freeze` (`true`; `DM_VK_ALPHA_FREEZE`: an alpha-tested pipeline's pixel module with the test's function folded in instead of a specialization constant), `spec_fold` (`false`; `DM_VK_SPEC_FOLD`: every stage's specialization folded in), `pos_invariant` (`false`; `DM_VK_POS_INVARIANT`: position outputs made `Invariant`), `fold` (the three as the relay cache's bits: 1 alpha, 2 every stage, 4 the position invariant).
 
 ### 51-slot `PnConfigStrTable` (`PnConfigStrId`)

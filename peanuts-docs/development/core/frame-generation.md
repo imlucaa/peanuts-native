@@ -1,6 +1,6 @@
 # Lossless Scaling Frame Generation (`crates/rt-framegen`)
 
-Lossless Scaling frame generation pairs the safe Rust policy, parsing, slab-planning, and pacing crate `crates/rt-framegen` ([engine/include/pn_framegen.h](../../../engine/include/pn_framegen.h)) with the Vulkan compute pipeline in `engine/gfx/vk_android/vka_framegen.c`, `lsfg/lsfg_chain.c`, live thermal feedback in `rt-vk-backend diag/host/perf` and `vka_hal.c`, and the Android controller `dev.peanuts.ui.FrameGenSheet`.
+Lossless Scaling frame generation pairs the safe Rust policy, parsing, slab-planning, and pacing crate `crates/rt-framegen` ([engine/include/pn_framegen.h](../../../engine/include/pn_framegen.h)) with the present-thread controller in `crates/rt-vk-backend/src/diag/host/framegen.rs`, the Vulkan compute pipeline in `crates/rt-vk-backend/src/framegen/lsfg31_chain.rs`, live thermal feedback in `rt-vk-backend diag/host/perf` and `crates/rt-gpu-hal/src/live.rs`, and the Android controller `dev.peanuts.ui.FrameGenSheet`.
 
 ```text
   User Lossless.dll bytes
@@ -22,10 +22,10 @@ Lossless Scaling frame generation pairs the safe Rust policy, parsing, slab-plan
                                       |
                                       v
   +------------------------------------------------------------------------+
-  | lsfg_chain.c + SlabPlanner (crates/rt-framegen::slab)                  |
-  | - 1x1 zeroed dummy VkImageView (c->dummy) for null descriptor slots    |
-  | - MAX_SLABS = 16 x 16 MiB lslab pool + persistent VkPipelineCache      |
-  | - SHADER_READ_ONLY_OPTIMAL transitions + scoped lbar image barriers    |
+  | lsfg31_chain.rs + SlabPlanner (crates/rt-framegen::slab)               |
+  | - 1x1 zeroed dummy VkImageView for null descriptor slots               |
+  | - MAX_SLABS = 16 x 16 MiB slab pool + persistent VkPipelineCache       |
+  | - SHADER_READ_ONLY_OPTIMAL transitions + scoped BarBatch barriers      |
   +-----------------------------------+------------------------------------+
                                       |
                                       v
@@ -38,14 +38,14 @@ Lossless Scaling frame generation pairs the safe Rust policy, parsing, slab-plan
 
 ## Design rationale: five legacy bottlenecks eliminated
 
-Auditing the original C frame-generation path (`vka_framegen.c` and `lsfg/lsfg_chain.c`) exposed five structural bottlenecks that disabled frame generation on Mali GPUs and caused hitches and excessive bandwidth on mobile devices:
+Auditing the original C frame-generation path (`vka_framegen.c` and `lsfg/lsfg_chain.c`, now in `archive/c-reference`) exposed five structural bottlenecks that disabled frame generation on Mali GPUs and caused hitches and excessive bandwidth on mobile devices:
 
 | Legacy Bottleneck | Root Cause | Redesigned Solution |
 |---|---|---|
-| 1. Hard `VK_EXT_robustness2` `nullDescriptor` gate | `device_ok()` rejected any GPU where `!V.null_desc`, disabling LSFG (`F.state = -1`) on stock Mali drivers | `pn_fg_evaluate_readiness` allows `!has_null_descriptor` via `ReadyDummyDescFallback`; `lsfg_chain.c` binds a shared 1x1 zeroed `VkImageView` |
-| 2. Up to 192 individual `vkAllocateMemory` calls | Every intermediate flow/alpha/beta/gamma/delta image (`MAX_IMAGES = 192`) allocated its own `VkDeviceMemory` handle, thrashing Android DMA-buf heaps | `lsfg_chain.c` suballocates from up to `MAX_SLABS = 16` pooled `16 MiB` `lslab` allocations (`LSFG_SLAB_BYTES`); `SlabPlanner` models lifetime aliasing across all 80 DAG passes |
-| 3. `327 ms` present-thread compile hitches | `lsfg_chain_new()` compiled all 25 compute pipelines with `VK_NULL_HANDLE` cache on every dynamic resolution change (`VkExtent2D`) | Shared thread-safe `VkPipelineCache` (`pcache_obtain` / `g_pcache`) persisted across chain rebuilds (`lsfg_chain_pcache_hits`) plus `vka_gate_host_stall` guard |
-| 4. Permanent `VK_IMAGE_LAYOUT_GENERAL` and global barriers | Keeping every image in `GENERAL` disabled ARM Frame Buffer Compression (AFBC) and Adreno UBWC; full barriers stalled unrelated stages | Sampled inputs omit `STORAGE_BIT` and transition to `VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL` via batched `lbar` `VkImageMemoryBarrier`s |
+| 1. Hard `VK_EXT_robustness2` `nullDescriptor` gate | `device_ok()` rejected any GPU where `!V.null_desc`, disabling LSFG (`F.state = -1`) on stock Mali drivers | `pn_fg_evaluate_readiness` allows `!has_null_descriptor` via `ReadyDummyDescFallback`; `lsfg31_chain.rs` binds a shared 1x1 zeroed `VkImageView` |
+| 2. Up to 192 individual `vkAllocateMemory` calls | Every intermediate flow/alpha/beta/gamma/delta image (`MAX_IMAGES = 192`) allocated its own `VkDeviceMemory` handle, thrashing Android DMA-buf heaps | `lsfg31_chain.rs` suballocates from up to `MAX_SLABS = 16` pooled `16 MiB` allocations (`LSFG_SLAB_BYTES`); `SlabPlanner` models lifetime aliasing across all 80 DAG passes |
+| 3. `327 ms` present-thread compile hitches | `lsfg_chain_new()` compiled all 25 compute pipelines with `VK_NULL_HANDLE` cache on every dynamic resolution change (`VkExtent2D`) | Shared thread-safe `VkPipelineCache` (`PcacheState::obtain` / `G_PCACHE`) persisted across chain rebuilds (`lsfg_chain_pcache_hits`) plus `vka_gate_host_stall` guard |
+| 4. Permanent `VK_IMAGE_LAYOUT_GENERAL` and global barriers | Keeping every image in `GENERAL` disabled ARM Frame Buffer Compression (AFBC) and Adreno UBWC; full barriers stalled unrelated stages | Sampled inputs omit `STORAGE_BIT` and transition to `VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL` via batched `VkImageMemoryBarrier`s (`BarBatch`) |
 | 5. Raw C PE pointer math, `getenv()` coupling, legacy UI | `lsfg_dll.c` parsed user PE resources with unchecked C offsets, `vka_framegen.c` read raw env vars, and UI lacked HAL diagnostics | Safe Rust PE32/PE32+ parser (`lossless_pe.rs`), `PnEngineConfig` / `PnLiveControls` (`rt-config`), and `FrameGenSheet.java` |
 
 ## C99 / Rust ABI reference (`engine/include/pn_framegen.h`)
@@ -130,9 +130,9 @@ typedef struct PnSlabPlacement {
 } PnSlabPlacement;
 ```
 
-### Live configuration and launcher control surface (`vka_framegen.c`)
+### Live configuration and launcher control surface (`framegen.rs`)
 
-`vka_framegen.c` never queries `getenv()` inside the per-frame path. Startup switches (`DM_LSFG`, `DM_LSFG_MULT`, `DM_LSFG_TARGET`, `DM_LSFG_FLOW`, `DM_LSFG_DLL`, `DM_VK_FORCE_NO_NULL_DESC`) are snapshotted once through `vka_rt_lsfg_env()`, `vka_rt_force_no_null_desc()`, and `vka_rt_str(PnConfigStrId_LsfgDll)`, while live in-game changes read atomic fields of `PnLiveControls` (`FG_LIVE_BOOL(fg_refresh_cap, 1)`, `FG_LIVE_U32(lsfg_min_fps, 30u)`, `FG_LIVE_I32(lsfg_dump, 0)`) and the UI exports `nxhost_framegen_enabled()`, `nxhost_framegen_set(on, multiplier, target_rate, flow_pct)`, and `nxhost_framegen_status(buf, n)` (`g_state`: `0` off, `1` generating, `2` on/waiting or paused, `-1` unavailable).
+`framegen.rs` never queries `getenv()` inside the per-frame path. Startup switches (`DM_LSFG`, `DM_LSFG_MULT`, `DM_LSFG_TARGET`, `DM_LSFG_FLOW`, `DM_LSFG_DLL`, `DM_VK_FORCE_NO_NULL_DESC`) are snapshotted once through `vka_rt_lsfg_env()`, `vka_rt_force_no_null_desc()`, and `vka_rt_str(PnConfigStrId_LsfgDll)`, while live in-game changes read atomic fields of `PnLiveControls` (`fg_refresh_cap`, `lsfg_min_fps`, `lsfg_dump`; without live controls `true`, `30` and `0`) and the UI exports `nxhost_framegen_enabled()`, `nxhost_framegen_set(on, multiplier, target_rate, flow_pct)`, and `nxhost_framegen_status(buf, n)` (`G_STATE`: `0` off, `1` generating, `2` on/waiting or paused, `-1` unavailable).
 
 ## Safe Rust PE32/PE32+ validator and 25-module SPIR-V extractor
 
@@ -143,7 +143,7 @@ typedef struct PnSlabPlacement {
 1. **PE header validation (`collect_rcdata`)**: Verifies the DOS magic (`0x5A4D`), reads `e_lfanew` at offset `0x3C`, checks the PE signature (`0x00004550`), selects PE32 (`0x010B`, data directory offset `96`) or PE32+ (`0x020B`, data directory offset `112`), and parses up to `MAX_SECTIONS = 96` section headers (`SECTION_HEADER_SIZE = 40`) for RVA-to-file-offset translation (`rva_to_off`).
 2. **Resource directory walk**: Locates `RESOURCE_DATA_DIRECTORY_INDEX` (`2`), filters `RESOURCE_TYPE_RCDATA` (`10`) up to `MAX_DIR_ENTRIES = 4096` and `MAX_LANG_ENTRIES = 64`, and validates every resource leaf `(rva, size)` against section bounds before slicing.
 3. **25 performance-mode modules**: From Steam's branch `lsfg-vk`, looks up each ID in `required_shader_ids()` (`PN_LSFG_NMODULES = 25`: `255` mipmaps, `256` generate, and `280` through `302` for alpha, beta, gamma, and delta passes) at resource ID `id + PN_LSFG_NATIVE_FP16_OFFSET` (`id + 49`), confirming byte length (`>= 20`, 4-byte aligned) and SPIR-V magic `0x07230203`. From the default branch, takes the IDs themselves and translates them (below).
-4. **Deterministic binding renumbering (`renumber_spirv_bindings`)**: Scans SPIR-V instructions prior to `OpFunction` (`54`), collects `OpDecorate` `DescriptorSet` (`34`) and `Binding` (`33`) pairs (capped at `MAX_DECORATIONS = 256`), sorts slots by `(set, binding, lit_idx)`, and rewrites sequential bindings `0..N-1` so `lsfg_chain.c` descriptor set layouts match the `lbind` tables directly.
+4. **Deterministic binding renumbering (`renumber_spirv_bindings`)**: Scans SPIR-V instructions prior to `OpFunction` (`54`), collects `OpDecorate` `DescriptorSet` (`34`) and `Binding` (`33`) pairs (capped at `MAX_DECORATIONS = 256`), sorts slots by `(set, binding, lit_idx)`, and rewrites sequential bindings `0..N-1` so the descriptor set layouts of `lsfg31_chain.rs` match its `Lbind` tables directly.
 
 ### `PnPeStatus` codes
 
@@ -168,7 +168,7 @@ The text of `TranslationFailed` is the first program's reason where there is one
 | default (Lossless Scaling 3.3) | DXBC, IDs `255`, `256`, `280..302` | DXBC, IDs `401..432` |
 | `lsfg-vk` | SPIR-V, the same IDs `+49` | none |
 
-`inspect_dll()` tells them apart, `read_lsfg4()` hands out the 32 programs of LSFG 4 only when their check sum (SHA-256 over each program's length and bytes, by rising ID) is the known one: the order of the passes and their bindings belong to exactly these programs. `extract_pe_shaders()` takes LSFG 3.1 from either branch; both kinds bind in the order constants, samplers, textures, images, so `lsfg_chain.c` does not notice which one it got. Its set layouts are fixed tables, so the Direct3D programs are taken only with the known check sum, and each one's bindings, group and shared memory are compared with these tables after the translation (`lsfg31_misfit`).
+`inspect_dll()` tells them apart, `read_lsfg4()` hands out the 32 programs of LSFG 4 only when their check sum (SHA-256 over each program's length and bytes, by rising ID) is the known one: the order of the passes and their bindings belong to exactly these programs. `extract_pe_shaders()` takes LSFG 3.1 from either branch; both kinds bind in the order constants, samplers, textures, images, so `lsfg31_chain.rs` does not notice which one it got. Its set layouts are fixed tables, so the Direct3D programs are taken only with the known check sum, and each one's bindings, group and shared memory are compared with these tables after the translation (`lsfg31_misfit`).
 
 ## Direct3D programs as SPIR-V (`crates/rt-framegen/src/dxbc`)
 
@@ -184,7 +184,7 @@ Checked on 2026-12-23 with a player's own DLL on an RTX 3060: every program ran 
 
 ## LSFG 4 (`lsfg4.rs`, `crates/rt-vk-backend/src/framegen`)
 
-`DM_FG_BACKEND=lsfg4` picks it, which is the launcher's choice **LSFG 4**; `auto` never does. The launcher offers of LSFG 4 and LSFG 3.1 what the player's `Lossless.dll` holds (`LosslessDll.java` looks at the resources' IDs). It is one more backend of `vka_framegen.c` (`vka_fg_lsfg4`, a `vka_fg_backend` made in Rust): the copy of the game frame, the submission, the pacing and the present are the ones every backend has, so its frames are paced by `DM_VK_FG_GRID` like the others.
+`DM_FG_BACKEND=lsfg4` picks it, which is the launcher's choice **LSFG 4**; `auto` never does. The launcher offers of LSFG 4 and LSFG 3.1 what the player's `Lossless.dll` holds (`LosslessDll.java` looks at the resources' IDs). It is one more backend of `framegen.rs` (`vka_fg_lsfg4`): the copy of the game frame, the submission, the pacing and the present are the ones every backend has, so its frames are paced by `DM_VK_FG_GRID` like the others.
 
 | When | Programs | What |
 |---|---|---|
@@ -231,10 +231,10 @@ In `crates/rt-framegen/src/readiness.rs`, `pn_fg_evaluate_readiness` checks only
 - **Hard requirements**: `build_enabled` (`NX_LSFG`), `shaderFloat16`, `shaderStorageImageExtendedFormats`, `shaderStorageImageWriteWithoutFormat`, and both `VK_FORMAT_FEATURE_STORAGE_IMAGE_BIT` and `VK_FORMAT_FEATURE_SAMPLED_IMAGE_FILTER_LINEAR_BIT` on all three chain formats (`VK_FORMAT_R8G8B8A8_UNORM`, `VK_FORMAT_R8_UNORM`, `VK_FORMAT_R16G16B16A16_SFLOAT`). Missing any of these returns `DisabledBuild` (`5`), `MissingFloat16` (`2`), `MissingStorageFormat` (`3`), or `MissingLinearFilter` (`4`). LSFG 3.1 also needs 1024 threads in a compute group and 12 KiB of shared memory (its programs `255` and `302` work in groups of 32x32), or it is `SmallGroups` (`6`).
 - **Dummy descriptor fallback (`ReadyDummyDescFallback`)**: When `!has_null_descriptor` or `force_no_null_desc` (`DM_VK_FORCE_NO_NULL_DESC=1`), `evaluate_readiness` returns `PnLsfgReadiness_ReadyDummyDescFallback` (`1`, `can_run = true`, `uses_dummy_descriptor = true`), matching `PN_QUIRK_NO_NULL_DESCRIPTOR` in `crates/rt-gpu-hal`.
 
-Inside `lsfg_chain_new()` (`engine/gfx/vk_android/lsfg/lsfg_chain.c`):
+Inside `lsfg_chain_new()` (`crates/rt-vk-backend/src/framegen/lsfg31_chain.rs`):
 
-1. When `dummy_mode_active()` is true, `c->dummy` is created as a `1x1` `VK_FORMAT_R8G8B8A8_UNORM` image (`SAMPLED | STORAGE | TRANSFER_SRC | TRANSFER_DST`), cleared once to `{0.0f, 0.0f, 0.0f, 0.0f}` in `GENERAL`, and transitioned to `VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL`.
-2. In the descriptor writer (`w_image`), whenever a sampled or storage slot receives `VK_NULL_HANDLE` (such as `prev = NULL` on the coarsest `gamma[0]` pass or initial `delta` history inputs), `w_image` substitutes `w->c->dummy->view` automatically.
+1. When `DummyState::active()` is true, the dummy is created as a `1x1` `VK_FORMAT_R8G8B8A8_UNORM` image (`SAMPLED | STORAGE | TRANSFER_SRC | TRANSFER_DST`), cleared once to `{0.0f, 0.0f, 0.0f, 0.0f}` in `GENERAL`, and transitioned to `VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL`.
+2. In the descriptor writer (`DescWriter::image`), whenever a sampled or storage slot receives `VK_NULL_HANDLE` (such as `prev = NULL` on the coarsest `gamma[0]` pass or initial `delta` history inputs), it substitutes the dummy's view automatically.
 
 Real ARM Mali hardware lacking `nullDescriptor` should initialize and run frame generation cleanly through this 1x1 dummy descriptor fallback, pending community `Lossless.dll` playtest logs.
 
@@ -251,9 +251,9 @@ Each game frame triggers `lsfg_chain_shared` once (when `warm` is true), followe
 | **Delta (10 stages x 3 finest)** | `280`, `286..289`, `281`, `294..297` | Combines `alpha` history + `pg`/`p1`/`p2` + `beta_out[level]` | `groups(e, 3)` -> `MotionRgba16f` `delta[di].out1`, `out2` |
 | **Generate** | `256` (`LSFG_SH_GENERATE`) | `1 UBO, 2 SMP, 5 TEX, 1 STO` | `groups(out_ext, 4)` -> synthesizes `F.out_view[gen]` at `slot_timestamp(slot)` |
 
-Constant blocks (`lconst`, 48 bytes verified by `_Static_assert`) pack `input_offset[2]`, `first_iter`, `first_iter_s`, `advanced_color_kind`, `hdr_support`, `resolution_inv_scale` (`1.0f / flow_scale`), `timestamp`, and `ui_threshold = 0.5f` into a single host-coherent uniform buffer (`MAX_UBO = 48`), deduplicated by `(ts, fi, fis)`.
+Constant blocks (`Lconst`, 48 bytes verified at compile time) pack `input_offset[2]`, `first_iter`, `first_iter_s`, `advanced_color_kind`, `hdr_support`, `resolution_inv_scale` (`1.0f / flow_scale`), `timestamp`, and `ui_threshold = 0.5f` into a single host-coherent uniform buffer (`MAX_UBO = 48`), deduplicated by `(ts, fi, fis)`.
 
-## Lifetime-aliased memory slabs (`SlabPlanner` and `lslab`)
+## Lifetime-aliased memory slabs (`SlabPlanner` and `Lslab`)
 
 ### Compute DAG liveness model (`crates/rt-framegen/src/slab.rs`)
 
@@ -277,16 +277,16 @@ The LSFG performance chain executes across pass indices `0` through `80` (`END_P
 
 `SlabPlanner::plan` places persistent history buffers first, then packs non-overlapping transient allocations into first-fit offset gaps inside one slab per format class, returning `PnSlabPlanSummary` (`slab_count`, `slab_sizes[3]`, `total_images`, `unaliased_bytes`, `aliased_bytes`, `saved_bytes`, `allocation_reduction_pct`) through `pn_fg_plan_lsfg_chain`.
 
-### Pooled `lslab` allocation and persistent `VkPipelineCache` (`lsfg_chain.c`)
+### Pooled `Lslab` allocation and persistent `VkPipelineCache` (`lsfg31_chain.rs`)
 
-At runtime in `lsfg_chain.c`, `slab_bind()` packs images into pooled `16 MiB` (`LSFG_SLAB_BYTES`) `VkDeviceMemory` slabs (`MAX_SLABS = 16`), matching each image's `memoryTypeBits` and `alignment` rather than calling `vkAllocateMemory` up to `192` times. Combined with `pcache_obtain()`, which caches a single `VkPipelineCache` (`g_pcache` protected by `g_pcache_mu`) across extent rebuilds, dynamic resolution changes avoid both DMA-buf exhaustion and shader recompilation hitches.
+At runtime in `lsfg31_chain.rs`, `slab_bind()` packs images into pooled `16 MiB` (`LSFG_SLAB_BYTES`) `VkDeviceMemory` slabs (`MAX_SLABS = 16`), matching each image's `memoryTypeBits` and `alignment` rather than calling `vkAllocateMemory` up to `192` times. Combined with `PcacheState::obtain()`, which caches a single `VkPipelineCache` (`G_PCACHE`, a `Mutex`) across extent rebuilds, dynamic resolution changes avoid both DMA-buf exhaustion and shader recompilation hitches.
 
-### Present-thread submission ring and format-alias guard (`vka_framegen.c`)
+### Present-thread submission ring and format-alias guard (`framegen.rs`)
 
 `vka_fg_frame()` integrates safely with `vka_present.c` through four guards:
 
-1. **`NFG = 3` ring buffer**: Uses three rotating command buffers and signaled fences (`F.fr[k]`), waiting on `F.fr[k].fence` before reusing the slot and holding `F.fr[k].held` (`vka_img *`) until GPU completion so window textures are never freed mid-copy.
-2. **Timeline semaphore synchronization**: Submits on `V.q` under `V.qmu`, waiting on the frame's `V.tl` timeline value (`fence`) at `VK_PIPELINE_STAGE_ALL_COMMANDS_BIT`, with `out_new()` outputs tagged at serial `0xF6000000 + i`.
+1. **`NFG = 4` ring buffer**: Uses four rotating command buffers and signaled fences (`fg.fr[k]`), waiting on `fg.fr[k].fence` before reusing the slot and holding `fg.fr[k].held` (`*mut PnTexImg`) until GPU completion so window textures are never freed mid-copy.
+2. **Timeline semaphore synchronization**: Submits on `V.q` under `V.qmu`, waiting on the frame's `V.tl` timeline value (`fence`) at `VK_PIPELINE_STAGE_ALL_COMMANDS_BIT`, with `vka_fg_image_new()` outputs tagged at serial `0xF6000000 + i`.
 3. **`vka_gate_host_stall(1 / 0)`**: Brackets `rebuild_now()` on the present thread so GPU timeout gates pause their watchdog clock while a chain rebuild runs, preventing false queue-hang bans.
 4. **`own_fmt()` aliasing guard**: Detects when a game's RGBA8 window texture shares a differently formatted image (such as an `A2B10G10R10` render target) and issues `vkCmdCopyImage` instead of a format-reinterpreting `vkCmdBlitImage`. For diagnostics, `DM_LSFG_DUMP=<n>` (`fg_dump()`) captures chain intermediates and generated outputs as PNGs into `vka_ctl_dir()`; from LSFG 4 the two game frames (`in<count & 1>` is game frame `count`, the other the one before it) and the generated ones.
 
@@ -311,14 +311,14 @@ Tile-based mobile GPUs rely on lossless framebuffer compression (AFBC on ARM Mal
                  writes F.out_view[gen] (GENERAL) -> vka_present.c
 ```
 
-`lsfg_chain.c` preserves tile compression across the compute graph:
+`lsfg31_chain.rs` preserves tile compression across the compute graph:
 
-1. **Sampled-only input frames**: `c->frames[0]` and `c->frames[1]` are created without `VK_IMAGE_USAGE_STORAGE_BIT` (`TRANSFER_SRC | TRANSFER_DST | SAMPLED`), allowing drivers to keep AFBC/UBWC enabled on copied game frames.
-2. **Scoped `lbar` barrier batching**: `lsfg_chain.c` batches up to `LBAR_MAX = 32` `VkImageMemoryBarrier` structs per `vkCmdPipelineBarrier` call using `VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT` (or `TRANSFER_BIT -> COMPUTE_SHADER_BIT` after input copy/blit) instead of `VK_PIPELINE_STAGE_ALL_COMMANDS_BIT` full-pipeline stalls.
+1. **Sampled-only input frames**: The two input frames are created without `VK_IMAGE_USAGE_STORAGE_BIT` (`TRANSFER_SRC | TRANSFER_DST | SAMPLED`), allowing drivers to keep AFBC/UBWC enabled on copied game frames.
+2. **Scoped barrier batching (`BarBatch`)**: `lsfg31_chain.rs` batches up to `LBAR_MAX = 32` `VkImageMemoryBarrier` structs per `vkCmdPipelineBarrier` call using `VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT` (or `TRANSFER_BIT -> COMPUTE_SHADER_BIT` after input copy/blit) instead of `VK_PIPELINE_STAGE_ALL_COMMANDS_BIT` full-pipeline stalls.
 3. **Producer-consumer layout transitions**:
-   - `bar_to_ro()` transitions completed producer images from `GENERAL` (write access `VK_ACCESS_SHADER_WRITE_BIT` or `TRANSFER_WRITE_BIT`) into `VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL` with `VK_ACCESS_SHADER_READ_BIT`, skipping redundant barriers when an image is already read-only.
-   - `bar_to_gen()` transitions only active destination storage images to `VK_IMAGE_LAYOUT_GENERAL` with `VK_ACCESS_SHADER_WRITE_BIT`.
-   - At chain creation, all `c->imgs[]` and `c->dummy` initialize to `VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL` so unwritten history slots match descriptor expectations immediately.
+   - `BarBatch::to_ro()` transitions completed producer images from `GENERAL` (write access `VK_ACCESS_SHADER_WRITE_BIT` or `TRANSFER_WRITE_BIT`) into `VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL` with `VK_ACCESS_SHADER_READ_BIT`, skipping redundant barriers when an image is already read-only.
+   - `BarBatch::to_gen()` transitions only active destination storage images to `VK_IMAGE_LAYOUT_GENERAL` with `VK_ACCESS_SHADER_WRITE_BIT`.
+   - At chain creation, all images and the dummy initialize to `VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL` so unwritten history slots match descriptor expectations immediately.
 
 ## Redesigned Android UI (`dev.peanuts.ui.FrameGenSheet`)
 
@@ -335,9 +335,9 @@ Tile-based mobile GPUs rely on lossless framebuffer compression (AFBC on ARM Mal
 
 ## Live 5-second thermal/RAM flow scaling and closed-loop `PnFgPacer`
 
-### Adaptive flow scaling (`rt-vk-backend diag/host/perf -> vka_hal.c -> vka_framegen.c`)
+### Adaptive flow scaling (`rt-vk-backend diag/host/perf -> rt-gpu-hal live.rs -> framegen.rs`)
 
-When `g_flow == 0` (Auto), `vka_fg_frame()` reads `vka_hal_live_lsfg_flow_pct()` and `vka_hal_live_lsfg_paused()` on every frame. Every 5 seconds, `rt-vk-backend diag/host/perf` invokes `vka_hal_live_adapt_tick()`, which runs `pn_hal_adapt_step()` (`crates/rt-gpu-hal/src/adaptive.rs`):
+When `G_FLOW == 0` (Auto), `vka_fg_frame()` reads `vka_hal_live_lsfg_flow_pct()` and `vka_hal_live_lsfg_paused()` on every frame. Every 5 seconds, `rt-vk-backend diag/host/perf` invokes `vka_hal_live_adapt_tick()`, which runs `pn_hal_adapt_step()` (`crates/rt-gpu-hal/src/adaptive.rs`):
 
 - Under `Cool`, `lsfg_flow_pct` remains at the HAL backend's base (`75%` Turnip, `65%` Qualcomm Stock / Xclipse RADV, `50%` Mali / Generic).
 - Under `Warm` (`>= 65.0 C` or Android thermal status `1..2`), flow scales to `85%` of base (for example, `65% -> 55%`).
@@ -376,7 +376,7 @@ Loading and executing a user `Lossless.dll` on real ARM Mali (`MaliStock`, `Mali
 | `MissingShaders` / `"lacks the frame generation shaders"` | `Lossless.dll` has the IDs `255`, `256`, `280..302` neither as Direct3D programs nor (`+49`) as SPIR-V | Update Lossless Scaling in Steam and pick its `Lossless.dll` again |
 | `g_state = 2`, `"the display runs at 60 Hz"` | Panel refresh equals game period (`n < 1.9` in `PnFgPacer`) | Expected behavior on 60 Hz panel at 60 FPS; use 30 FPS lock or 120 Hz mode |
 | `g_state = 2`, `"paused (thermal or memory pressure)"` | `pn_hal_adapt_step` entered `Critical` thermal (`>= 85 C`) or RAM threshold | Automatic safety pause; resumes after 3 consecutive cool/relief ticks |
-| Blue/violet corrupted generated frames only | Window texture aliases a different underlying image format | Handled by `own_fmt()` `vkCmdCopyImage` check in `vka_framegen.c` |
+| Blue/violet corrupted generated frames only | Window texture aliases a different underlying image format | Handled by `own_fmt()` `vkCmdCopyImage` check in `framegen.rs` |
 
 See [conformance.md](conformance.md), [gpu-hal.md](gpu-hal.md), [thermals-and-efficiency.md](thermals-and-efficiency.md), and [Settings-Performance.md](../../players/Settings-Performance.md).
 
