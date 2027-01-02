@@ -17,6 +17,7 @@ jni-sys.workspace = true
 pack-pipeline = { path = "../pack-pipeline" }
 pnk.workspace = true
 pnk-format.workspace = true
+rt-config = { path = "../rt-config" }
 serde.workspace = true
 serde_json = { workspace = true, features = ["raw_value"] }
 spv-passes = { path = "../spv-passes" }
@@ -26,7 +27,6 @@ base64.workspace = true
 ed25519-dalek.workspace = true
 hex.workspace = true
 rewriter = { path = "../rewriter" }
-rt-config = { path = "../rt-config" }
 shader-split = { path = "../shader-split" }
 
 # Android's allocator (scudo) serializes the rewriter's many small allocations across threads: on an AYN Thor

@@ -61,6 +61,9 @@ public final class PnkNative {
     /** Compiles `profile/runtime.toml` into verified binary `profile.bin` (JSON). */
     public static native String nativeCompileProfile(String runtimeTomlPath, String outProfileBinPath);
 
+    /** Reads validated kit-controls metadata from a v1/v2 `profile.bin` (JSON). */
+    public static native String nativeLoadKitControls(String profilePath);
+
     /** Computes minimal rebuild impact (`play_only`, `rebuild_shaders`, `rebuild_code`, etc.) against an installed pack (JSON). */
     public static native String nativeDiffKitImpact(String pnkPath, String currentPackDir);
 
@@ -293,6 +296,18 @@ public final class PnkNative {
         if (!load()) return unavailableJson();
         try {
             return nativeSetTrust(rootKeys, delegations, revocations, minDelegationsSerial, minRevocationsSerial);
+        } catch (UnsatisfiedLinkError e) {
+            return unavailableJson();
+        }
+    }
+
+    public static String loadKitControls(String profilePath) {
+        if (profilePath == null || profilePath.isEmpty()) {
+            return "{\"ok\":false,\"code\":\"empty_path\",\"error\":\"missing profile path\"}";
+        }
+        if (!load()) return unavailableJson();
+        try {
+            return nativeLoadKitControls(profilePath);
         } catch (UnsatisfiedLinkError e) {
             return unavailableJson();
         }

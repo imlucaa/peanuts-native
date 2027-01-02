@@ -12,6 +12,7 @@ public final class NxApp extends Application {
         dev.peanuts.build.Kits.attach(this);   // PEANUTS: build kits: every process reads a fix release's game index (Kits.index), the packer's version check too
         dev.peanuts.build.PnkTrust.ensure(this);   // load bundled root_keys.toml and cached trust lists in every process (:pack included)
         dev.peanuts.build.PnkStore.setRemoveListener(TouchPage::dropKitControls);   // drop kit controller layouts when a kit is removed
+        dev.peanuts.controls.KitControlsProvider.install(this);   // wire declarative kit controls provider (tab-independent)
         Profile.setKitBridge(new Profile.KitBridge() {
             @Override public String index(String table, boolean unsignedToo) { return dev.peanuts.build.Kits.index(table, unsignedToo); }
             @Override public String notAdded(String titleId) { return dev.peanuts.build.Kits.notAdded(titleId); }

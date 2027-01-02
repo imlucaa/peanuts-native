@@ -174,6 +174,21 @@ pub extern "system" fn Java_dev_peanuts_build_PnkNative_nativeCompileProfile(
     })
 }
 
+/// Reads a `profile.bin` (v1 legacy, v1 cache, or `PNKPROF\x02` v2 framed) and returns its
+/// validated kit-controls metadata summary as JSON.
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_dev_peanuts_build_PnkNative_nativeLoadKitControls(
+    env: *mut JNIEnv,
+    _cls: jclass,
+    profile_path: jstring,
+) -> jstring {
+    run_json_op(env, || {
+        let path = jstring_to_rust(env, profile_path)?;
+        rt_config::profile_v2::load_profile_v2_json(Path::new(&path))
+            .map_err(|msg| PnkError::new("profile_v2", msg))
+    })
+}
+
 #[unsafe(no_mangle)]
 pub extern "system" fn Java_dev_peanuts_build_PnkNative_nativeDiffKitImpact(
     env: *mut JNIEnv,

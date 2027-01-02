@@ -19,6 +19,8 @@ pub mod compat;
 pub mod defaults;
 mod device_alloc;
 pub mod device_facts;
+/// cbindgen:ignore
+pub mod device_rules;
 pub mod gl_state;
 pub mod glattr;
 pub mod guard;

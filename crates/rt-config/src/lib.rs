@@ -16,6 +16,8 @@ pub mod policy;
 /// cbindgen:ignore
 mod profile;
 /// cbindgen:ignore
+pub mod profile_v2;
+/// cbindgen:ignore
 pub use profile::drs_ctl_for_build;
 pub mod session;
 pub mod strings;

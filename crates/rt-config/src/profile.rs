@@ -144,6 +144,106 @@ unsafe extern "C" fn pn_profile_load(dst: *mut Profile, path: *const c_char) -> 
     }
 }
 
+/// Loads either a legacy 8888-byte v1 `profile.bin` (`0x504e5052`) or a framed `PNKPROF\x02` v2
+/// container into `dst` without partially mutating `dst` on error.
+///
+/// # Safety
+///
+/// Called strictly during startup with a valid writable `dst` and NUL-terminated `path`.
+#[unsafe(no_mangle)]
+unsafe extern "C" fn pn_profile_load_v2(
+    dst: *mut Profile,
+    path: *const c_char,
+    out_controls_count: *mut u32,
+    out_rules_count: *mut u32,
+) -> *const c_char {
+    if dst.is_null() || path.is_null() {
+        return c"profile: missing profile or path".as_ptr();
+    }
+    let Ok(bytes) = read(
+        unsafe { CStr::from_ptr(path) },
+        crate::profile_v2::MAX_PROFILE_V2_BYTES as u64 + 1,
+    ) else {
+        return c"profile: cannot read the title's profile.bin (DM_PROFILE_PATH / pack directory)"
+            .as_ptr();
+    };
+    match crate::profile_v2::classify_profile_magic(&bytes) {
+        crate::profile_v2::ProfileMagicKind::V1Legacy => {
+            if bytes.len() != size_of::<Profile>() {
+                return c"profile: size does not match this host's dm_game_profile_t".as_ptr();
+            }
+            let mut staged: std::mem::MaybeUninit<Profile> = std::mem::MaybeUninit::uninit();
+            unsafe {
+                ptr::copy_nonoverlapping(bytes.as_ptr(), staged.as_mut_ptr().cast(), bytes.len());
+                let candidate = staged.assume_init();
+                if let Err(err) = validate(&candidate) {
+                    return err.as_ptr();
+                }
+                *dst = candidate;
+                if !out_controls_count.is_null() {
+                    *out_controls_count = 0;
+                }
+                if !out_rules_count.is_null() {
+                    *out_rules_count = 0;
+                }
+                let p = &*dst;
+                let mut rows = DRS_ROWS.lock().unwrap_or_else(|e| e.into_inner());
+                rows.clear();
+                for row in &p.drs_ctl[..p.ndrs_ctl as usize] {
+                    rows.push((row.build, row.params));
+                }
+            }
+            ptr::null()
+        }
+        crate::profile_v2::ProfileMagicKind::V1CacheRecompile => {
+            c"profile: legacy PNKPROF v1 cache requires recompile".as_ptr()
+        }
+        crate::profile_v2::ProfileMagicKind::V2Framed => {
+            let data = match crate::profile_v2::decode_profile_v2(&bytes) {
+                Ok(d) => d,
+                Err(msg) => return crate::profile_v2::c_err(msg).as_ptr(),
+            };
+            if let Some(ref base) = data.base_v1 {
+                if base.len() != size_of::<Profile>() {
+                    return c"profile v2: BASE_PROFILE_V1 size mismatch".as_ptr();
+                }
+                let mut staged: std::mem::MaybeUninit<Profile> = std::mem::MaybeUninit::uninit();
+                unsafe {
+                    ptr::copy_nonoverlapping(
+                        base.as_ptr(),
+                        staged.as_mut_ptr().cast(),
+                        base.len(),
+                    );
+                    let candidate = staged.assume_init();
+                    if let Err(err) = validate(&candidate) {
+                        return err.as_ptr();
+                    }
+                    *dst = candidate;
+                    let p = &*dst;
+                    let mut rows = DRS_ROWS.lock().unwrap_or_else(|e| e.into_inner());
+                    rows.clear();
+                    for row in &p.drs_ctl[..p.ndrs_ctl as usize] {
+                        rows.push((row.build, row.params));
+                    }
+                }
+            }
+            unsafe {
+                if !out_controls_count.is_null() {
+                    *out_controls_count = data.controls.as_ref().map_or(0, |c| u32::from(c.count));
+                }
+                if !out_rules_count.is_null() {
+                    *out_rules_count =
+                        data.device_rules.as_ref().map_or(0, |r| u32::from(r.count));
+                }
+            }
+            ptr::null()
+        }
+        crate::profile_v2::ProfileMagicKind::Unknown => {
+            c"profile: unrecognized profile.bin magic".as_ptr()
+        }
+    }
+}
+
 #[unsafe(no_mangle)]
 unsafe extern "C" fn pn_profile_env_overrides(dst: *mut Profile, msg: *mut c_char, n: usize) {
     let Some(p) = (unsafe { dst.as_mut() }) else {
