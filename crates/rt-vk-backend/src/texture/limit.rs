@@ -1386,20 +1386,20 @@ impl Tex {
                 .map(|&o| &*o)
                 .find(|o| takes_storage(o, im))
         };
-        if let Some(o) = other
-            && some(&SAID, 16)
-        {
-            self.log(format!(
-                "idle write-back left out: serial {} {}x{} format {} lies under the newer serial {} {}x{} format {}",
-                im.serial,
-                im.w,
-                im.h,
-                Hex(u64::from(im.d.format as u32)),
-                o.serial,
-                o.w,
-                o.h,
-                Hex(u64::from(o.d.format as u32))
-            ));
+        if let Some(o) = other {
+            if some(&SAID, 16) {
+                self.log(format!(
+                    "idle write-back left out: serial {} {}x{} format {} lies under the newer serial {} {}x{} format {}",
+                    im.serial,
+                    im.w,
+                    im.h,
+                    Hex(u64::from(im.d.format as u32)),
+                    o.serial,
+                    o.w,
+                    o.h,
+                    Hex(u64::from(o.d.format as u32))
+                ));
+            }
         }
         other.is_some()
     }

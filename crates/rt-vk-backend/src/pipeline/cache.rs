@@ -327,8 +327,8 @@ impl Cache {
         if let Some(waste) = outgrown {
             let (used, old) = kept.counts();
             log(&format!(
-                "pipeline cache {path} ({n} bytes): started empty, about {} MB of it are {old} old copies of pipelines whose shaders the engine edits differently now ({used} are in use), over DM_VK_PCACHE_KEEP={keep}%: this start makes its pipelines again",
-                waste / 1_000_000
+                "pipeline cache {path} ({n} bytes): started empty, about {} MiB of it are {old} old copies of pipelines whose shaders the engine edits differently now ({used} are in use), over DM_VK_PCACHE_KEEP={keep}%: this start makes its pipelines again",
+                waste >> 20
             ));
         }
         let read = d.reads() && outgrown.is_none();

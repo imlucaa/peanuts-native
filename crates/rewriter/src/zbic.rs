@@ -48,6 +48,10 @@ fn decompress_with(lib: &std::ffi::OsStr, raw: &[u8], size: usize) -> Result<Vec
         )
     };
     if decompress.is_null() || name.is_null() {
+        // SAFETY: valid handle returned by dlopen above; release on lookup failure.
+        unsafe {
+            libc::dlclose(handle);
+        }
         return Err(unusable("it is not libzbicdec"));
     }
     // SAFETY: the signatures of third_party/zstd-zbic/zbic/zbic.c.
@@ -73,8 +77,14 @@ fn decompress_with(lib: &std::ffi::OsStr, raw: &[u8], size: usize) -> Result<Vec
             "ZBIC decompresses to {n:#x} bytes, not the {size:#x} of the header: the file is damaged"
         )),
         Err(_) => {
-            // SAFETY: a static zero-terminated text for every error.
-            let why = unsafe { CStr::from_ptr(name(n)) }.to_string_lossy();
+            // SAFETY: a static zero-terminated text for every error, or null if unknown.
+            let p = unsafe { name(n) };
+            let why = if p.is_null() {
+                std::borrow::Cow::Borrowed("unknown error")
+            } else {
+                // SAFETY: non-null static zero-terminated string.
+                unsafe { CStr::from_ptr(p) }.to_string_lossy()
+            };
             Err(if why.contains("too small") {
                 format!(
                     "ZBIC decompresses to more than the {size:#x} bytes of the header: the file is damaged"
