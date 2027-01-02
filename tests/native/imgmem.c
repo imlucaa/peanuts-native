@@ -97,6 +97,20 @@ int main(void) {
     vka_imem_free(&a);
     vka_imem_trim(1);
     assert(!live);
+    // A trim cannot reclaim a shared block until its last image retires.
+    // Keep the normal idle-block policy once pressure clears.
+    for (int level = 15; level >= 0; level -= 5) {
+        assert(!vka_imem_bind(x, 0, &r, &a) && a.blk);
+        assert(!vka_imem_bind(y, 0, &r, &b) && b.dm == a.dm);
+        pn_hal_os_trim(level);
+        vka_imem_trim(0);
+        vka_imem_free(&a);
+        assert(live == 1);
+        vka_imem_free(&b);
+        int keep = !level && !pn_mem_pool_zero_slack(pn_mem_pool_ram_tier(pn_mem_total_mb_cached()));
+        assert(live == keep);
+    }
+    vka_imem_trim(1);
     fail_alloc = 1;
     assert(!vka_imem_bind(x, 0, &r, &a) && !a.blk && dedicated);
     vka_imem_free(&a);

@@ -89,6 +89,12 @@ fn zero_slack() -> bool {
     ))
 }
 
+// A trim can run while the last images in a block are still in flight.
+// Apply the same policy when they retire so the idle reserve stays empty.
+fn drop_empty_blocks() -> bool {
+    rt_gpu_hal::pn_hal_live_cache_trim() >= 1 || zero_slack()
+}
+
 fn empty() -> Memory {
     // SAFETY: vka_imem consists of nullable handles and integer counters.
     unsafe { std::mem::zeroed() }
@@ -646,7 +652,7 @@ fn release(t: &Tex, m: Memory) {
         b.runs -= 1;
         if b.free.used() == 0 {
             b.kind = 0;
-            if zero_slack()
+            if drop_empty_blocks()
                 || list
                     .iter()
                     .enumerate()
@@ -680,7 +686,7 @@ extern "C" fn vka_imem_trim(all: i32) {
         }
         free(t, dm);
     }
-    let drop_all = all != 0 || rt_gpu_hal::pn_hal_live_cache_trim() >= 1 || zero_slack();
+    let drop_all = all != 0 || drop_empty_blocks();
     let mut gone = Vec::new();
     {
         let mut p = pool();
