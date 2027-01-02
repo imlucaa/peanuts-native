@@ -132,7 +132,7 @@ impl Maker {
         // every module of the entry must resolve to the same images
         let mut sites: Vec<PnCsImgSite> = Vec::new();
         for m in (BASE..=SHUFFLE_LDS).filter_map(|v| Shader::module(lib, entry, v)) {
-            let w = decode(lib, m, self.decoder).unwrap_or_default();
+            let w = self.decoded(lib, m).unwrap_or_default();
             let found = image_sites(&w, plan.bindings(), SITES).unwrap_or_default();
             if found.is_empty() || !sites.is_empty() && found != sites {
                 sites.clear();

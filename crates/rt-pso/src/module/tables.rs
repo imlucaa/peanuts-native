@@ -114,7 +114,7 @@ impl Maker {
         let (mut reads, mut why) = (0, String::new());
         if reported {
             for m in (BASE..=SHUFFLE_LDS).filter_map(|v| Shader::module(lib, entry, v)) {
-                let Ok(w) = decode(lib, m, self.decoder) else {
+                let Ok(w) = self.decoded(lib, m) else {
                     continue;
                 };
                 match plan.rewrite(&w) {

@@ -8,9 +8,13 @@
 //! - The hint in entry `c & 8191` names the entry that holds the whole 2 MiB chunk `c`, tagged with it (`c << 13 | entry`);
 //!   0: none, so a missing or colliding one searches. The chunks that map to entry 0 (8192, 16384, ...) get none: written there,
 //!   a hint overwrote the sink's low word.
+//! - With `DM_VK_RAWLOAD_BASE` word 7 of entry `c & 8191` names, tagged the same way, the entry that holds the largest part of
+//!   a chunk `c` that none holds whole. Only a reader that compares the address with that entry's range may use it, as rt-pso's
+//!   `module/rawload/based.rs` does; the helper does not read the word. Else it is 0.
 //! - The sink is 8 KiB aligned, so its low word, read as a hint for those chunks, names entry 0, which the helper takes as none.
 
 use std::ops::Range;
+use std::sync::LazyLock;
 
 const INDEX_BITS: u32 = 13;
 /// The table's entries, `DMSH_GMEM_MAP_ENTRIES` (`vka_draw.c` compares them).
@@ -26,6 +30,8 @@ const _: () = assert!(PN_MEM_GMEM_ENTRIES == 1 << INDEX_BITS);
 const _: () = assert!(PN_MEM_GMEM_SINK_ALIGN == 1 << INDEX_BITS);
 
 const HINT_AT: usize = 24;
+/// The second hint, of a chunk that no entry holds whole.
+const PART_AT: usize = 28;
 type Entry = [u8; PN_MEM_GMEM_ENTRY];
 
 /// The chunks `[lo, hi)` holds whole, up to the last whose tag fits in a hint.
@@ -34,9 +40,27 @@ fn whole_chunks(lo: u64, hi: u64) -> Range<u64> {
     first..(hi >> PN_MEM_GMEM_HINT_SHIFT).min(1 << (32 - INDEX_BITS))
 }
 
+/// The chunks `[lo, hi)` holds a part of but not all, with that part's bytes: none, one or two, in order.
+fn part_chunks(lo: u64, hi: u64) -> impl Iterator<Item = (u64, u64)> {
+    const SIZE: u64 = 1 << PN_MEM_GMEM_HINT_SHIFT;
+    let ends = (hi > lo).then(|| (lo / SIZE, (hi - 1) / SIZE));
+    (ends.into_iter())
+        .flat_map(|(a, b)| [Some(a), (b != a).then_some(b)])
+        .flatten()
+        .filter(|c| c >> (32 - INDEX_BITS) == 0)
+        .map(move |c| (c, hi.min((c + 1) * SIZE) - lo.max(c * SIZE)))
+        .filter(|&(_, bytes)| bytes < SIZE)
+}
+
 /// Writes the table of the chunks `(lo, hi, device address)`, which are in address order. It is never read: it lies in memory
-/// the GPU reads, where that can be slow. Where two chunks' hints meet in one entry, the later one stays.
-fn fill(table: &mut [Entry], sink: u64, chunks: impl Iterator<Item = (u64, u64, u64)> + Clone) {
+/// the GPU reads, where that can be slow. Where two chunks' hints meet in one entry, the later one stays. `parts`: with the
+/// second hint.
+fn fill(
+    table: &mut [Entry],
+    sink: u64,
+    chunks: impl Iterator<Item = (u64, u64, u64)> + Clone,
+    parts: bool,
+) {
     let Some((first, rest)) = table.split_first_mut() else {
         return;
     };
@@ -59,15 +83,31 @@ fn fill(table: &mut [Entry], sink: u64, chunks: impl Iterator<Item = (u64, u64, 
             }
         }
     }
-    for (at, (lo, hi, _)) in (1u32..).zip(chunks).take(rest.len()) {
-        for c in whole_chunks(lo, hi) {
-            let slot = c as usize % PN_MEM_GMEM_ENTRIES;
-            // Entry 0 holds the sink.
-            if let Some(entry) = slot.checked_sub(1).and_then(|e| rest.get_mut(e)) {
-                let hint = (c as u32) << INDEX_BITS | at;
-                entry[HINT_AT..HINT_AT + 4].copy_from_slice(&hint.to_le_bytes());
-            }
+    let mut put = |c: u64, at: u32, word: usize| {
+        let slot = c as usize % PN_MEM_GMEM_ENTRIES;
+        // Entry 0 holds the sink.
+        if let Some(entry) = slot.checked_sub(1).and_then(|e| rest.get_mut(e)) {
+            let hint = (c as u32) << INDEX_BITS | at;
+            entry[word..word + 4].copy_from_slice(&hint.to_le_bytes());
         }
+    };
+    // The largest part of a chunk so far: its bytes and entry. The parts of a chunk follow each other
+    let mut part: Option<(u64, u64, u32)> = None;
+    for (at, (lo, hi, _)) in (1u32..).zip(chunks).take(PN_MEM_GMEM_ENTRIES - 1) {
+        for c in whole_chunks(lo, hi) {
+            put(c, at, HINT_AT);
+        }
+        for (c, bytes) in part_chunks(lo, hi).filter(|_| parts) {
+            match part {
+                Some((of, most, _)) if of == c && most >= bytes => continue,
+                Some((of, _, at)) if of != c => put(of, at, PART_AT),
+                _ => {}
+            }
+            part = Some((c, bytes, at));
+        }
+    }
+    if let Some((c, _, at)) = part {
+        put(c, at, PART_AT);
     }
 }
 
@@ -101,7 +141,9 @@ pub unsafe extern "C" fn pn_mem_gmem_table(
     // SAFETY: the caller's contract; an entry is bytes, so any address is aligned for it.
     let table = unsafe { std::slice::from_raw_parts_mut(table.cast(), PN_MEM_GMEM_ENTRIES) };
     let chunks = lo.iter().zip(hi).zip(bda);
-    fill(table, sink, chunks.map(|((&lo, &hi), &bda)| (lo, hi, bda)));
+    static PARTS: LazyLock<bool> = LazyLock::new(|| rt_config::rawload_base_mode() == 2);
+    let chunks = chunks.map(|((&lo, &hi), &bda)| (lo, hi, bda));
+    fill(table, sink, chunks, *PARTS);
 }
 
 /// The sink's address in a buffer at device address `raw`, of twice [`PN_MEM_GMEM_SINK_ALIGN`] bytes.
@@ -118,8 +160,12 @@ mod tests {
 
     fn made(sink: u64, chunks: &[(u64, u64, u64)]) -> Vec<Entry> {
         let mut table = vec![[0x5a; PN_MEM_GMEM_ENTRY]; PN_MEM_GMEM_ENTRIES];
-        fill(&mut table, sink, chunks.iter().copied());
+        fill(&mut table, sink, chunks.iter().copied(), false);
         table
+    }
+
+    fn part(entry: &Entry) -> u32 {
+        (word(entry, 3) >> 32) as u32
     }
 
     fn word(entry: &Entry, at: usize) -> u64 {
@@ -151,6 +197,44 @@ mod tests {
         let table = made(0, &[(3 * MIB, 9 * MIB, 0)]);
         let hints = [1, 2, 3, 4].map(|e: usize| hint(&table[e]));
         assert_eq!(hints, [0, 2 << 13 | 1, 3 << 13 | 1, 0]);
+    }
+
+    #[test]
+    fn the_second_hint_names_the_largest_part_of_a_chunk_none_holds_whole() {
+        // Chunk 1: 1 MiB of entry 1. Chunk 4: 1 MiB of entry 1, then two smaller parts. Chunk 5: entry 3 alone.
+        let chunks = [
+            (3 * MIB, 9 * MIB, 0),
+            (9 * MIB, 9 * MIB + 4096, 0),
+            (9 * MIB + 8192, 11 * MIB, 0),
+        ];
+        let plain = made(5, &chunks);
+        let mut table = plain.clone();
+        fill(&mut table, 5, chunks.iter().copied(), true);
+        let parts = [1, 2, 3, 4, 5, 6].map(|e: usize| part(&table[e]));
+        assert_eq!(
+            parts,
+            [1 << 13 | 1, 0, 0, 4 << 13 | 1, 5 << 13 | 3, u32::MAX]
+        );
+        // all else is as without it, the sink too
+        for (e, entry) in table.iter_mut().enumerate().skip(1) {
+            entry[PART_AT..].copy_from_slice(&plain[e][PART_AT..]);
+        }
+        assert!(table == plain);
+
+        // a later, larger part takes the hint; an empty or a far chunk has none
+        let far = 1 << 40;
+        let chunks = [
+            (0x1000, 0x3000, 0),
+            (0x5000, 0x5000, 0),
+            (0x8000, MIB, 0),
+            (far, u64::MAX, 0),
+        ];
+        fill(&mut table, 5, chunks.iter().copied(), true);
+        assert_eq!(word(&table[0], 3), 5);
+        assert!(table[1..].iter().all(|e| matches!(part(e), 0 | u32::MAX)));
+        let up = |c: &(u64, u64, u64)| (c.0 + 2 * MIB, c.1 + 2 * MIB, 0);
+        fill(&mut table, 5, chunks[..3].iter().map(up), true);
+        assert_eq!(part(&table[1]), 1 << 13 | 3);
     }
 
     #[test]

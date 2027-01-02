@@ -19,6 +19,11 @@ use crate::operands::Ids;
 use crate::spv::*;
 use rt_config::RawloadWindow;
 
+mod based;
+pub(crate) use based::{Based, based_raw_loads};
+#[cfg(test)]
+pub(super) use based::tests::shader as raw_load_shader;
+
 const OP_U_CONVERT: u32 = 113;
 const OP_U_GREATER_THAN: u32 = 172;
 const OP_U_GREATER_THAN_EQUAL: u32 = 174;
@@ -198,6 +203,55 @@ struct EmitIds {
     t_u64: u32,
     consts: [u32; CONST_VALS.len()],
     cache_vars: [u32; 6],
+}
+
+fn is_side_effect_op(op: u32) -> bool {
+    matches!(
+        op,
+        OP_FUNCTION_CALL
+            | OP_COPY_MEMORY
+            | OP_COPY_MEMORY_SIZED
+            | OP_IMAGE_WRITE
+            | OP_KILL
+            | OP_TERMINATE_INVOCATION
+            | OP_DEMOTE_TO_HELPER_INVOCATION
+            | OP_EMIT_VERTEX..=OP_END_STREAM_PRIMITIVE
+            | OP_EMIT_MESH_TASKS_EXT
+            | OP_SET_MESH_OUTPUTS_EXT
+            | OP_CONTROL_BARRIER..=OP_ATOMIC_XOR
+            | OP_ATOMIC_FMIN_EXT
+            | OP_ATOMIC_FMAX_EXT
+            | OP_ATOMIC_FADD_EXT
+    )
+}
+
+fn result_id(ids: &mut Ids, ins: &[u32]) -> u32 {
+    if ids.read(ins) && ids.result != 0 {
+        ins[ids.result]
+    } else {
+        0
+    }
+}
+
+fn fn_params_with_ids(
+    m: &ModView<'_>,
+    start: usize,
+    end: usize,
+) -> (usize, [u32; 2], [u32; 2], usize) {
+    let mut b = start + (m.w[start] >> 16) as usize;
+    let mut pt = [0u32; 2];
+    let mut pid = [0u32; 2];
+    let mut np = 0usize;
+    while b < end && (m.w[b] & 0xffff) == OP_FUNCTION_PARAMETER {
+        let len = (m.w[b] >> 16) as usize;
+        if np < 2 && len >= 3 {
+            pt[np] = m.w[b + 1];
+            pid[np] = m.w[b + 2];
+        }
+        np += 1;
+        b += len;
+    }
+    (np, pt, pid, b)
 }
 
 fn fn_params(m: &ModView<'_>, start: usize, end: usize) -> (usize, [u32; 2], usize) {

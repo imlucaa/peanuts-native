@@ -1986,17 +1986,39 @@ pub fn rawload_runs_env() -> bool {
     parse_default_on_bool(env_nonempty("DM_VK_RAWLOAD_RUNS").as_deref())
 }
 
-/// Reads `DM_VK_UBO_ROWS` (default `false`, opt-in): hoists repeated scalar loads from the same
-/// constant `vec4` row of a read-only `Uniform` `Block` array into one `OpLoad %v4float` plus
-/// `OpCompositeExtract`s in `rt-pso`.
-pub fn ubo_rows_env() -> bool {
-    parse_fadd_reduce(env_nonempty("DM_VK_UBO_ROWS").as_deref())
+fn parse_opt_in_mode(raw: Option<&str>) -> u32 {
+    if let Some(s) = raw.map(str::trim) {
+        if s == "2" {
+            return 2;
+        }
+        if parse_fadd_reduce(Some(s)) {
+            return 1;
+        }
+    }
+    0
 }
 
-/// Reads `DM_VK_RAWLOAD_BASE` (default `false`, opt-in): hoists range checks for same-block
-/// groups of `gmem_map` raw-load helper calls sharing a read-only base pointer pair in `rt-pso`.
+/// Reads `DM_VK_UBO_ROWS` (`0` = off/default, `1` = constant-row hoisting in `module/ubo_rows.rs`,
+/// `2` = calculated-row whole loads in `rt-pso/src/ubo_rows.rs`).
+pub fn ubo_rows_mode() -> u32 {
+    parse_opt_in_mode(env_nonempty("DM_VK_UBO_ROWS").as_deref())
+}
+
+/// Reads `DM_VK_UBO_ROWS` mode `1` (default `false`, opt-in).
+pub fn ubo_rows_env() -> bool {
+    ubo_rows_mode() == 1
+}
+
+/// Reads `DM_VK_RAWLOAD_BASE` (`0` = off/default, `1` = constant-offset hoisted range checks in
+/// `module/rawload_base.rs`, `2` = batched pointer-checked vertex raw loads in
+/// `module/rawload/based.rs`).
+pub fn rawload_base_mode() -> u32 {
+    parse_opt_in_mode(env_nonempty("DM_VK_RAWLOAD_BASE").as_deref())
+}
+
+/// Reads `DM_VK_RAWLOAD_BASE` mode `1` (default `false`, opt-in).
 pub fn rawload_base_env() -> bool {
-    parse_fadd_reduce(env_nonempty("DM_VK_RAWLOAD_BASE").as_deref())
+    rawload_base_mode() == 1
 }
 
 /// Process-global latch indicating whether identity guest memory (`DM_VK_GIDENT`) is active.
@@ -2275,8 +2297,18 @@ mod texture_switch_tests {
         assert!(!parse_fadd_reduce(Some("invalid")));
         assert!(parse_fadd_reduce(Some("1")));
         assert!(parse_fadd_reduce(Some("true")));
+        assert_eq!(parse_opt_in_mode(None), 0);
+        assert_eq!(parse_opt_in_mode(Some("")), 0);
+        assert_eq!(parse_opt_in_mode(Some("0")), 0);
+        assert_eq!(parse_opt_in_mode(Some("invalid")), 0);
+        assert_eq!(parse_opt_in_mode(Some("1")), 1);
+        assert_eq!(parse_opt_in_mode(Some("true")), 1);
+        assert_eq!(parse_opt_in_mode(Some("2")), 2);
+        assert_eq!(parse_opt_in_mode(Some(" 2 ")), 2);
         let _ = ubo_rows_env();
+        let _ = ubo_rows_mode();
         let _ = rawload_base_env();
+        let _ = rawload_base_mode();
     }
 
     #[test]

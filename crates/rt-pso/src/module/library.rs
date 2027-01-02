@@ -188,10 +188,11 @@ pub unsafe fn base_size(lib: *const c_void, entry: &Entry) -> Option<u32> {
 
 /// The words of module record `m` of `lib`, or a kit's replacement of them.
 pub fn decode(lib: &View, m: &Record, unpack: Decode) -> Result<Vec<u32>, String> {
-    decode_for(lib, m, unpack, 0, false, 0)
+    decode_for(lib, m, unpack, 0, false, 0, |_| false)
 }
 
 /// Decodes a module record with device subgroup capability gating for `SED1` profile shader edits.
+/// Words `as_built` says yes to get no edit.
 pub fn decode_for(
     lib: &View,
     m: &Record,
@@ -199,6 +200,7 @@ pub fn decode_for(
     subgroup_ops: u32,
     one_lane: bool,
     shader_key: u64,
+    as_built: impl FnOnce(&[u32]) -> bool,
 ) -> Result<Vec<u32>, String> {
     let size = u32::from_le_bytes([m[4], m[5], m[6], m[7]]) as usize; // a multiple of 4, at least 20
     let mut words = Vec::new();
@@ -230,9 +232,13 @@ pub fn decode_for(
             .chunks_exact(4)
             .map(|b| u32::from_ne_bytes([b[0], b[1], b[2], b[3]]))
             .collect();
-    } else if let Some(new) =
-        crate::shader_edits::apply_bytes_for(bytes, subgroup_ops, one_lane, shader_key)
-    {
+    } else if let Some(new) = crate::shader_edits::apply_bytes_for(
+        bytes,
+        subgroup_ops,
+        one_lane,
+        shader_key,
+        || as_built(&words),
+    ) {
         words = new;
     }
     Ok(words)

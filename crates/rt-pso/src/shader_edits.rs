@@ -470,24 +470,31 @@ fn loaded_tables() -> &'static LoadedTables {
     TABLES.get_or_init(|| load_from_config(rt_config::vulkan::profile_edits_config()))
 }
 
+fn edit_of(before_bytes: &[u8]) -> Option<Vec<u32>> {
+    #[cfg(test)]
+    if let Some(out) = tests::OWN.with_borrow(|t| t.as_ref()?.apply(before_bytes)) {
+        return Some(out);
+    }
+    let tables = loaded_tables();
+    let edit = |t: &Option<ShaderEditTable>| t.as_ref()?.apply(before_bytes);
+    edit(&tables.required).or_else(|| edit(&tables.optional))
+}
+
 /// Applies the first matching loaded `SED1` profile shader edit to decoded SPIR-V bytes,
 /// rejecting edits that introduce `GroupNonUniform*` capabilities unsupported by `subgroup_ops`
-/// (when non-zero) or any new `GroupNonUniform*` capability on a `one_lane` stage.
+/// (when non-zero) or any new `GroupNonUniform*` capability on a `one_lane` stage. An edit that `unless` says yes to is not
+/// made; it is only asked where there is one.
 pub fn apply_bytes_for(
     before_bytes: &[u8],
     subgroup_ops: u32,
     one_lane: bool,
     shader_key: u64,
+    unless: impl FnOnce() -> bool,
 ) -> Option<Vec<u32>> {
-    let tables = loaded_tables();
-    if tables.required.is_none() && tables.optional.is_none() {
+    let out = edit_of(before_bytes)?;
+    if unless() {
         return None;
     }
-    let out = tables
-        .required
-        .as_ref()
-        .and_then(|t| t.apply(before_bytes))
-        .or_else(|| tables.optional.as_ref().and_then(|t| t.apply(before_bytes)))?;
     if let Some(before_words) = bytes_to_words(before_bytes)
         && !edit_allowed(&before_words, &out, subgroup_ops, one_lane)
     {
@@ -516,12 +523,27 @@ pub fn apply_bytes_for(
 /// Returns `Some(new_words)` when an edit matched and passed all SHA-256 and structural checks,
 /// or `None` when disabled, no table is loaded, no entry matches, or validation fails.
 pub fn apply_bytes(before_bytes: &[u8]) -> Option<Vec<u32>> {
-    apply_bytes_for(before_bytes, 0, false, 0)
+    apply_bytes_for(before_bytes, 0, false, 0, || false)
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
+
+    thread_local! {
+        /// The edits of the test this thread runs.
+        pub static OWN: std::cell::RefCell<Option<ShaderEditTable>> = const { std::cell::RefCell::new(None) };
+    }
+
+    /// A table that makes `after` of `before`.
+    pub fn table(before: &[u32], after: &[u32]) -> ShaderEditTable {
+        let row = (
+            words_to_le_bytes(before),
+            words_to_le_bytes(after),
+            op_lit(after),
+        );
+        ShaderEditTable::parse(&build_sed1(&[row])).unwrap()
+    }
 
     fn hex_bytes(s: &str) -> [u8; 32] {
         let mut out = [0u8; 32];

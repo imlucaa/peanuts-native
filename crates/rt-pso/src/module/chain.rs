@@ -11,7 +11,8 @@ use super::fadd::fadd_reduce;
 use super::host::{Few, s};
 use super::library::*;
 use super::rawload::{
-    cache_wide_raw_loads, direct_raw_load_runs, direct_raw_loads_windowed, strip_two_body_vertex,
+    Based, based_raw_loads, cache_wide_raw_loads, direct_raw_load_runs,
+    direct_raw_loads_windowed, strip_two_body_vertex,
 };
 use super::rawload_base::{rawload_base_cached, rawload_base_windowed};
 use super::subgroups::{STAGE_BIT, Stages, shuffles};
@@ -238,6 +239,21 @@ impl Maker {
 
     // ---------- The library's words ----------
 
+    /// `DM_VK_RAWLOAD_BASE=2`: batched pointer-checked vertex raw global loads. Disabled when
+    /// verified-identity `DM_VK_RAWLOAD=2` is active so direct windowed loads stay untouched.
+    fn based_mode2(&self, w: &[u32]) -> Option<Based> {
+        let h = &self.host;
+        if h.rawload_base_mode != 2
+            || (h.rawload == 2
+                && h.gident_active()
+                && h.gident_all_identity()
+                && h.rawload_window().is_some())
+        {
+            return None;
+        }
+        step(|| Ok(based_raw_loads(w))).ok().flatten()
+    }
+
     /// The words of `variant` with what the entry's records call for; `None`: the library has no such module.
     fn load(&self, sh: &Shader, variant: i32) -> Option<Loaded> {
         let m = Shader::module(sh.lib, sh.entry, variant)?;
@@ -250,6 +266,7 @@ impl Maker {
                 self.host.c.subgroup_ops,
                 one_lane,
                 sh.key,
+                |w| self.based_mode2(w).is_some(),
             )
             .and_then(|w| self.adapted(sh, w)),
         )
@@ -381,7 +398,18 @@ impl Maker {
                 ));
             }
         }
-        if h.ubo_rows
+        if h.ubo_rows_mode == 2 && stage != FS {
+            if let Ok(Some((o, rows))) = step(|| Ok(crate::ubo_rows(&w))) {
+                w = o;
+                if self.said.ubo_rows.within(8) {
+                    h.log(&format!(
+                        "shader {:016x}: read {rows} calculated UBO row{} whole (DM_VK_UBO_ROWS=2)",
+                        sh.key,
+                        s(rows)
+                    ));
+                }
+            }
+        } else if h.ubo_rows
             && let Ok(Some((o, rows, loads))) = step(|| Ok(hoist_ubo_rows(&w)))
         {
             w = o;
@@ -397,80 +425,105 @@ impl Maker {
         let rawload_win = (h.rawload == 2 && h.gident_active() && h.gident_all_identity())
             .then(|| h.rawload_window())
             .flatten();
-        if let Some(win) = rawload_win {
-            if let Ok(Some((mut o, calls, dropped))) = step(|| Ok(direct_raw_loads_windowed(&w, win))) {
-                let mut stripped = false;
-                if stage == VS
-                    && h.rawload_one
-                    && let Ok(Some(o1)) =
-                        step(|| strip_two_body_vertex(&o).map_err(|why| format!("{why}")))
-                {
-                    o = o1;
-                    stripped = true;
-                }
-                w = o;
-                if self.said.rawload.within(8) {
+        let based_done = if rawload_win.is_none() {
+            if let Some(b) = self.based_mode2(&w) {
+                w = b.words;
+                if self.said.rawload_base.within(8) {
                     h.log(&format!(
-                        "shader {:016x}: direct windowed raw global load across {calls} call(s){}{} (DM_VK_RAWLOAD=2, verified identity)",
+                        "vertex shader {:016x}: {} raw global loads through {} pointers behind {} checks, {} output{} left out of the second pass (DM_VK_RAWLOAD_BASE=2)",
                         sh.key,
-                        if dropped { ", helper dropped" } else { "" },
-                        if stripped { ", two-body VS stripped" } else { "" }
+                        b.reads,
+                        b.pointers,
+                        b.checks,
+                        b.kept,
+                        s(b.kept)
                     ));
                 }
-            } else if h.rawload_runs
-                && let Ok(Some((o, nfn))) = step(|| Ok(direct_raw_load_runs(&w, win)))
+                true
+            } else {
+                false
+            }
+        } else {
+            false
+        };
+        if !based_done {
+            if let Some(win) = rawload_win {
+                if let Ok(Some((mut o, calls, dropped))) =
+                    step(|| Ok(direct_raw_loads_windowed(&w, win)))
+                {
+                    let mut stripped = false;
+                    if stage == VS
+                        && h.rawload_one
+                        && let Ok(Some(o1)) =
+                            step(|| strip_two_body_vertex(&o).map_err(|why| format!("{why}")))
+                    {
+                        o = o1;
+                        stripped = true;
+                    }
+                    w = o;
+                    if self.said.rawload.within(8) {
+                        h.log(&format!(
+                            "shader {:016x}: direct windowed raw global load across {calls} call(s){}{} (DM_VK_RAWLOAD=2, verified identity)",
+                            sh.key,
+                            if dropped { ", helper dropped" } else { "" },
+                            if stripped { ", two-body VS stripped" } else { "" }
+                        ));
+                    }
+                } else if h.rawload_runs
+                    && let Ok(Some((o, nfn))) = step(|| Ok(direct_raw_load_runs(&w, win)))
+                {
+                    w = o;
+                    if self.said.rawload.within(8) {
+                        h.log(&format!(
+                            "shader {:016x}: direct windowed raw load runs across {nfn} helper(s) (DM_VK_RAWLOAD_RUNS)",
+                            sh.key
+                        ));
+                    }
+                } else if let Ok(Some((o, calls))) = step(|| Ok(cache_wide_raw_loads(&w))) {
+                    w = o;
+                    if self.said.rawload.within(8) {
+                        h.log(&format!(
+                            "shader {:016x}: cached wide raw global load helper across {calls} call(s) (DM_VK_RAWLOAD=2 fallback to 1)",
+                            sh.key
+                        ));
+                    }
+                }
+            } else if h.rawload >= 1
+                && let Ok(Some((o, calls))) = step(|| Ok(cache_wide_raw_loads(&w)))
             {
                 w = o;
                 if self.said.rawload.within(8) {
                     h.log(&format!(
-                        "shader {:016x}: direct windowed raw load runs across {nfn} helper(s) (DM_VK_RAWLOAD_RUNS)",
-                        sh.key
-                    ));
-                }
-            } else if let Ok(Some((o, calls))) = step(|| Ok(cache_wide_raw_loads(&w))) {
-                w = o;
-                if self.said.rawload.within(8) {
-                    h.log(&format!(
-                        "shader {:016x}: cached wide raw global load helper across {calls} call(s) (DM_VK_RAWLOAD=2 fallback to 1)",
-                        sh.key
+                        "shader {:016x}: cached wide raw global load helper across {calls} call(s) (DM_VK_RAWLOAD={})",
+                        sh.key, h.rawload
                     ));
                 }
             }
-        } else if h.rawload >= 1
-            && let Ok(Some((o, calls))) = step(|| Ok(cache_wide_raw_loads(&w)))
-        {
-            w = o;
-            if self.said.rawload.within(8) {
-                h.log(&format!(
-                    "shader {:016x}: cached wide raw global load helper across {calls} call(s) (DM_VK_RAWLOAD={})",
-                    sh.key, h.rawload
-                ));
-            }
-        }
-        // DM_VK_RAWLOAD_BASE (rawload_base.rs): opt-in (default off) hoisted 64-bit range check
-        // for same-block constant-offset gmem_map raw-load groups. Runs after DM_VK_RAWLOAD so
-        // cached mode reuses cache_wide_raw_loads' K0..K5 when present (and allocates its own when
-        // DM_VK_RAWLOAD=0), while verified-identity mode uses rawload_window() with zero cache.
-        if h.rawload_base {
-            let res = if let Some(win) = rawload_win {
-                step(|| Ok(rawload_base_windowed(&w, win)))
-            } else {
-                step(|| Ok(rawload_base_cached(&w)))
-            };
-            if let Ok(Some((o, groups, calls))) = res {
-                w = o;
-                if self.said.rawload_base.within(8) {
-                    h.log(&format!(
-                        "shader {:016x}: hoisted {groups} raw-load base range check{} covering {calls} call{} ({}, DM_VK_RAWLOAD_BASE=0: off)",
-                        sh.key,
-                        s(groups),
-                        s(calls),
-                        if rawload_win.is_some() {
-                            "verified identity"
-                        } else {
-                            "cached"
-                        }
-                    ));
+            // DM_VK_RAWLOAD_BASE (rawload_base.rs): opt-in (default off) hoisted 64-bit range check
+            // for same-block constant-offset gmem_map raw-load groups. Runs after DM_VK_RAWLOAD so
+            // cached mode reuses cache_wide_raw_loads' K0..K5 when present (and allocates its own when
+            // DM_VK_RAWLOAD=0), while verified-identity mode uses rawload_window() with zero cache.
+            if h.rawload_base {
+                let res = if let Some(win) = rawload_win {
+                    step(|| Ok(rawload_base_windowed(&w, win)))
+                } else {
+                    step(|| Ok(rawload_base_cached(&w)))
+                };
+                if let Ok(Some((o, groups, calls))) = res {
+                    w = o;
+                    if self.said.rawload_base.within(8) {
+                        h.log(&format!(
+                            "shader {:016x}: hoisted {groups} raw-load base range check{} covering {calls} call{} ({}, DM_VK_RAWLOAD_BASE=0: off)",
+                            sh.key,
+                            s(groups),
+                            s(calls),
+                            if rawload_win.is_some() {
+                                "verified identity"
+                            } else {
+                                "cached"
+                            }
+                        ));
+                    }
                 }
             }
         }

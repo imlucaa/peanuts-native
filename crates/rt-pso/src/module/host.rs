@@ -89,8 +89,12 @@ pub struct Host {
     pub rawload_runs: bool,
     /// `DM_VK_UBO_ROWS` (opt-in, default off: hoist repeated scalar UBO array row loads to `v4float`).
     pub ubo_rows: bool,
+    /// `DM_VK_UBO_ROWS` mode (`0` = off, `1` = constant-row hoist, `2` = calculated-row whole loads).
+    pub ubo_rows_mode: u32,
     /// `DM_VK_RAWLOAD_BASE` (opt-in, default off: hoist one range check per constant-offset base group).
     pub rawload_base: bool,
+    /// `DM_VK_RAWLOAD_BASE` mode (`0` = off, `1` = constant-offset hoist, `2` = batched pointer checks).
+    pub rawload_base_mode: u32,
 }
 
 // SAFETY: the pointers of `c` are read in `new` and never again; its functions may be called from any thread.
@@ -123,7 +127,9 @@ impl Host {
             rawload_one: rt_config::rawload_one_env(),
             rawload_runs: rt_config::rawload_runs_env(),
             ubo_rows: rt_config::ubo_rows_env(),
+            ubo_rows_mode: rt_config::ubo_rows_mode(),
             rawload_base: rt_config::rawload_base_env(),
+            rawload_base_mode: rt_config::rawload_base_mode(),
         }
     }
 
