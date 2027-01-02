@@ -58,8 +58,8 @@ public final class KitControlsBackend {
         if (control.apply == ApplyMode.RESTART) return null;
         Bind b = control.bind;
         if (b.kind == BindKind.LIVE_KEY) {
-            if (b.key == null || b.key.isEmpty()) return null;
-            return "env " + b.key + "=" + formatScalarForEnv(value);
+            if (b.target == null || b.target.isEmpty()) return null;
+            return "env " + b.target + "=" + formatScalarForEnv(value);
         }
         if (b.kind == BindKind.KIT_PARAM) {
             String encoded = formatKitParamValue(b, value);
@@ -110,9 +110,9 @@ public final class KitControlsBackend {
                 return "f:" + Float.toString(f);
             }
             case ENUM_U32: {
-                if (bind.map == null) return null;
-                Long mapped = bind.map.get(value.canonicalKey());
-                if (mapped == null) mapped = bind.map.get(value.asString());
+                if (bind.enumMap == null) return null;
+                Long mapped = bind.enumMap.get(value.canonicalKey());
+                if (mapped == null) mapped = bind.enumMap.get(value.asString());
                 if (mapped == null || mapped < 0 || mapped > 0xFFFFFFFFL) return null;
                 return Long.toString(mapped);
             }
