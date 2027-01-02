@@ -29,6 +29,8 @@ enum Fail {
     Partly,
     /// Fails strictly inside `[from, to)`, as Linux does where a map would have to split and the process has no map left.
     Inside(usize, usize),
+    /// Fails whenever `[at, at + len)` overlaps `[from, to)`, modelling an unmapped hole inside a coalesced span.
+    Overlaps(usize, usize),
 }
 
 type Before = Box<dyn FnOnce()>;
@@ -57,9 +59,11 @@ pub(super) unsafe fn mprotect(at: *mut c_void, len: usize, protection: c_int) ->
     // SAFETY: the caller's contract.
     unsafe {
         let inside = |from, to| at.addr() > from && at.addr() + len < to;
+        let overlaps = |from, to| at.addr() < to && at.addr() + len > from;
         if fail == Fail::Nothing
             || protection != of
             || matches!(fail, Fail::Inside(from, to) if !inside(from, to))
+            || matches!(fail, Fail::Overlaps(from, to) if !overlaps(from, to))
         {
             return libc::mprotect(at, len, protection);
         }
@@ -1146,7 +1150,7 @@ fn protect_bridged_failure_preserves_islands_and_protects_healthy_subruns() {
     // Inject failure covering page 4 so the coalesced [1..5) mprotect fails; fallback must keep
     // pages 2 and 3 PROTECTED (not UNSEEN) and still protect healthy sub-run page 1.
     let res = failing(
-        Fail::Inside(m.page(4).addr(), m.page(6).addr()),
+        Fail::Overlaps(m.page(4).addr(), m.page(5).addr()),
         PROT_READ,
         || {
             // SAFETY: live span covering 6 pages.
