@@ -1289,13 +1289,16 @@ pub fn split_shaders_to_dir_with_profile(
     split_shaders_to_dir_with_profile_and_progress(input_path, out_dir, mode_str, game_tsv, None)
 }
 
+/// Progress callback `(phase, done, total)` for shader splitting.
+pub type SplitProgress<'a> = &'a mut dyn FnMut(&str, usize, usize);
+
 /// As [`split_shaders_to_dir_with_profile`], optionally reporting phase transitions via `progress(phase, done, total)`.
 pub fn split_shaders_to_dir_with_profile_and_progress(
     input_path: &Path,
     out_dir: &Path,
     mode_str: &str,
     game_tsv: Option<&Path>,
-    progress: Option<&mut dyn FnMut(&str, usize, usize)>,
+    progress: Option<SplitProgress<'_>>,
 ) -> Result<String, PnkError> {
     let config = match game_tsv {
         Some(p) => {
@@ -1314,7 +1317,7 @@ fn split_shaders_to_dir_with(
     out_dir: &Path,
     mode_str: &str,
     config: SplitConfig,
-    mut progress: Option<&mut dyn FnMut(&str, usize, usize)>,
+    mut progress: Option<SplitProgress<'_>>,
 ) -> Result<String, PnkError> {
     let t0 = Instant::now();
     let meta = fs::metadata(input_path).map_err(|e| {
