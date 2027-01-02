@@ -35,7 +35,7 @@ typedef struct {
     mk8_track_t track[MAX_TRACKS];
     uint8_t cup[MAX_CUPS][0x80];                                 // the game's cup entry layout: up to 8 tracks of {ID, platform prefix label or -1, name label, flag}
     int32_t race_map[MAX_TRACKS][2], arena_map[MAX_TRACKS][2];   // the game's track -> {cup, place} entries
-    char menu_pane[24]; uint32_t menu_label;                     // a text pane of the main menu's layout and the game text it shows (mk8_hud.c); none: ""
+    char menu_pane[24]; uint32_t menu_label;                     // a text pane of the main menu's layout and the game text it shows (src/hud.rs); none: ""
 } mk8_cups_t;
 static mk8_cups_t g;
 static uint64_t g_obj;            // the game's course object (cup table at +0, maps at +0xC80 and +0x1058)
@@ -365,12 +365,12 @@ static void set_cmp(uint64_t *regs, uint32_t a, uint32_t b) {   // the flags of 
     regs[NZCV] = (uint64_t)((r >> 31) << 31 | (uint32_t)(r == 0) << 30 | (uint32_t)(a >= b) << 29 | (((a ^ b) & (a ^ r)) >> 31) << 28);
 }
 
-// The sound parameters' row of a track (mk8_hud.c, the music's rows): an extra track's is its sound bank track's (the game has none for it, and its default
+// The sound parameters' row of a track (src/hud.rs, the music's rows): an extra track's is its sound bank track's (the game has none for it, and its default
 // row has no music: the race was silent); any other track's is its own
 int mk8_cups_trophy_cup(int cup) { return extra_cup(cup) ? cup - BASE_CUPS : cup; }   // the cup whose trophy pictures a cup's shows: an extra cup has none of its own
 int mk8_cups_sound_row(int id) { return extra_id(id) ? g.track[id - BASE_IDS].standin : id; }
 
-// The race music's second version (CTGP Deluxe's B: some of its tracks have pBGM_<name>_B_N / _B_F beside their own), switched live in a race (mk8_hud.c
+// The race music's second version (CTGP Deluxe's B: some of its tracks have pBGM_<name>_B_N / _B_F beside their own), switched live in a race (src/hud.rs
 // restarts the music). While switched, an extra track's streams are the version chosen. It resets at each race's course sound set-up (K_SOUND)
 static _Atomic int g_music_b;
 
@@ -503,7 +503,7 @@ static const char *cups_rom_redirect(const char *rest) {
     return alt;
 }
 
-// The main menu's text pane and its label (mk8_hud.c): 1 when the cups table has one. The menu can come before the first course object, so the table loads here too
+// The main menu's text pane and its label (src/hud.rs): 1 when the cups table has one. The menu can come before the first course object, so the table loads here too
 int mk8_cups_menu_text(const char **pane, uint32_t *label) {
     pthread_once(&g_table_once, load_table);
     if (!g.menu_pane[0]) return 0;

@@ -7,8 +7,9 @@ serves and the library lists that gate (`crates/rt-horizon/src/mods.rs`, `engine
 
 | Folder | What it is |
 |---|---|
-| `ctgp/` | Mario Kart 8 Deluxe's CTGP-DX mod: the extra cups' pages and the HUD (`mk8_cups.c`, `mk8_hud.c`), with its tests |
+| `ctgp/` | Mario Kart 8 Deluxe's CTGP-DX mod: the extra cups' pages (`mk8_cups.c`) and the HUD (`src/hud.rs`), with its tests |
 | `dbfz/` | Dragon Ball FighterZ at the picture's shape (`dbfz_aspect.c`), behind the gate of the game's `patches.tsv`, with its tests |
+| `<name>/src/`, `Cargo.toml` | the library's Rust, the crate `mod-<name>`: a static library its C is linked with. A workspace of its own, without dependencies, so nothing of `crates/` gets in |
 | `<name>/tests/` | each library's C unit tests and their `Makefile`; they need no game profile and no host |
 
 ## When you touch it
@@ -19,8 +20,8 @@ list to edit; its `tests/` folder stays out of the library.
 
 ## Rules
 
-- **A library sees the host only through `dm_mod.h`'s table**, and links against libc and libm alone. A new hook it needs is a
-  change to `dm_mod.h` and `mods.rs`: an engine change, in a pull request of its own before the one that uses it.
+- **A library sees the host only through `dm_mod.h`'s table**, and links against libc, libm and what Rust's std
+  needs of the system alone. A new hook it needs is a change to `dm_mod.h` and `mods.rs`: an engine change, in a pull request of its own before the one that uses it.
 - **A mod's own files reach players as a mod kit** (CTGP-DX: `kits/mods/`), not with this code
   ([BUILD-KITS.md, Mod kits](../../peanuts-docs/development/BUILD-KITS.md#mod-kits)).
 - The engine's rules hold here too ([engine/README.md](../README.md#rules)).

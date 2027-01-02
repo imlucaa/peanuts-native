@@ -1,0 +1,24 @@
+kind	name	function	commit	fate	where	test	why
+function	is16			gone			replaced by engine/mods/ctgp/src/hud/tests.rs::text_at
+function	main			gone			replaced by engine/mods/ctgp/src/hud/tests.rs::the_speed_shows_when_it_changes and the three tests before it
+function	mk8_cups_menu_text			gone			replaced by engine/mods/ctgp/src/hud/tests.rs::cups::mk8_cups_menu_text
+function	mk8_cups_music_switch			gone			replaced by engine/mods/ctgp/src/hud/tests.rs::cups::mk8_cups_music_switch
+function	mk8_cups_music_version			gone			replaced by engine/mods/ctgp/src/hud/tests.rs::cups::mk8_cups_music_version
+function	mk8_cups_race_serial			gone			replaced by engine/mods/ctgp/src/hud/tests.rs::cups::mk8_cups_race_serial
+function	mk8_cups_song			gone			replaced by engine/mods/ctgp/src/hud/tests.rs::cups::mk8_cups_song
+function	mk8_cups_sound_row			gone			replaced by engine/mods/ctgp/src/hud/tests.rs::cups::mk8_cups_sound_row
+function	mk8_cups_trophy_block			gone			replaced by engine/mods/ctgp/src/hud/tests.rs::cups::mk8_cups_trophy_block
+function	mk8_cups_trophy_cup			gone			replaced by engine/mods/ctgp/src/hud/tests.rs::cups::mk8_cups_trophy_cup
+function	race			gone			replaced by engine/mods/ctgp/src/hud/tests.rs::Race
+function	reg_frame			gone			replaced by engine/mods/ctgp/src/hud/tests.rs::gate
+function	song_settle			gone			replaced by engine/mods/ctgp/src/hud/tests.rs::part_on_screen
+function	speed_gate			gone			replaced by engine/mods/ctgp/src/hud/tests.rs::update
+function	test_bgm_row			gone			replaced by engine/mods/ctgp/src/hud/tests.rs::an_extra_track_reads_the_row_of_its_sound_bank_track
+function	test_bgm_switch			gone			replaced by engine/mods/ctgp/src/hud/tests.rs::a_press_plays_the_other_music_and_then_the_one_that_played and the two tests after it
+function	test_clock			gone			replaced by engine/mods/ctgp/src/hud/tests.rs::now
+function	test_main			gone			replaced by engine/mods/ctgp/src/hud/tests.rs::Race
+function	test_menu			gone			replaced by engine/mods/ctgp/src/hud/tests.rs::the_menus_last_button_block_runs_again_for_the_ports_line
+function	test_rename			gone			replaced by engine/mods/ctgp/src/hud/tests.rs::the_play_buttons_have_peanuts_names
+function	test_song			gone			replaced by engine/mods/ctgp/src/hud/tests.rs::a_song_shows_for_six_seconds_when_it_starts_or_changes
+function	test_trophy			gone			replaced by engine/mods/ctgp/src/hud/tests.rs::an_extra_cup_shows_a_trophy_of_the_games
+function	text_is			gone			replaced by engine/mods/ctgp/src/hud/tests.rs::text_at
