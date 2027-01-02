@@ -842,7 +842,7 @@ pub unsafe extern "C" fn pn_vkb_dispatch_pipeline(
         dispatch(host, d, frame, may_skip, None).0
     }))
     .unwrap_or(0);
-    if frame && cs_merge() {
+    if frame && pipeline != 0 && cs_merge() {
         // (a dispatch asks for its shader's own, then perhaps for one with retyped images)
         FRAME_DISPATCHES.set([Some((pipeline, d)), FRAME_DISPATCHES.get()[0]]);
     }

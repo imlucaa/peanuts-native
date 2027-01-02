@@ -580,7 +580,8 @@ unsafe extern "C" fn vka_rg_fold(c: *const PnVkbClear, n: c_int, w: u32, h: u32)
 /// aspects its begin wrote; `elig`: the colours whose first draw may cover them; `l6`: what L6 does, `PnRgPassOps::l6_action`.
 ///
 /// # Safety
-/// `ca` is null or has `n` attachments, `d` and `s` are null or one of their own; `l6` is null or writable.
+/// `ca` is null or has `n` attachments, `d` and `s` are null or one of their own; `l6` and `dead` are null or writable.
+#[allow(clippy::too_many_arguments)]
 #[unsafe(no_mangle)]
 unsafe extern "C" fn vka_rg_pass_ops(
     ca: *mut RenderingAttachment,

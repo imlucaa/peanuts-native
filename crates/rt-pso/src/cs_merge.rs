@@ -304,16 +304,18 @@ pub fn cs_merge(w: &[u32], m: Merge) -> Result<Vec<u32>, String> {
             }),
             _ => {}
         }
-        if ids.result != 0
-            && let id = i[ids.result] as usize
-            && let [OP_TYPE_POINTER, class, to] = types[type_of[id] as usize]
-        {
-            buffer[id] = match (class, op) {
-                (SC_STORAGE_BUFFER | SC_PHYSICAL_STORAGE_BUFFER, _) => true,
-                (SC_UNIFORM, OP_ACCESS_CHAIN | OP_IN_BOUNDS_ACCESS_CHAIN) => buffer[i[3] as usize],
-                (SC_UNIFORM, _) => block_types[to as usize] != DEC_BLOCK,
-                _ => false,
-            };
+        if ids.result != 0 {
+            let id = i[ids.result] as usize;
+            if let [OP_TYPE_POINTER, class, to] = types[type_of[id] as usize] {
+                buffer[id] = match (class, op) {
+                    (SC_STORAGE_BUFFER | SC_PHYSICAL_STORAGE_BUFFER, _) => true,
+                    (SC_UNIFORM, OP_ACCESS_CHAIN | OP_IN_BOUNDS_ACCESS_CHAIN) => {
+                        buffer[i[3] as usize]
+                    }
+                    (SC_UNIFORM, _) => block_types[to as usize] != DEC_BLOCK,
+                    _ => false,
+                };
+            }
         }
         let Some(block) = blocks.last_mut() else {
             continue;
