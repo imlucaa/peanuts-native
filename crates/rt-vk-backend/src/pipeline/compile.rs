@@ -23,6 +23,7 @@
 //! A cache-only try that may be put off ([`PN_COMPILE_NOWAIT`]) does not wait: it is answered as a miss, and the pipeline
 //! is queued.
 
+use super::modmap;
 use super::vk::{Compute, FED_CACHE_HIT, FED_VALID, Fed, Feedback, Graphics};
 use rt_pso::compile_guard::{self, *};
 use rt_pso::contain::{self, Crash, Create};
@@ -30,8 +31,10 @@ use rt_pso::module::host::Few;
 use rt_pso::prep_guard;
 use rt_pso::turn::{self, HANG, TURN};
 use std::cell::{Cell, RefCell};
+use std::collections::BTreeSet;
 use std::ffi::{c_int, c_void};
 use std::sync::atomic::{AtomicBool, AtomicPtr, AtomicU64, Ordering};
+use std::sync::{Mutex, MutexGuard, PoisonError};
 use std::time::Instant;
 
 /// [`enter`]: compile without a record (the guard is off or every slot is taken).
@@ -56,6 +59,8 @@ static PARALLEL: AtomicBool = AtomicBool::new(false);
 #[derive(Clone, Copy)]
 struct Scope {
     what: Compile,
+    /// The pipeline's name whatever it is made for: [`Compile::key`] tells the prewarm list's from the frame path's.
+    name: u64,
     /// A cache-only try is answered as a miss rather than waited for.
     nowait: bool,
     /// The lock was taken when the scope began: every cache-only try in it misses.
@@ -294,6 +299,47 @@ unsafe fn watched<const I: usize>(
     r
 }
 
+/// The pipelines this run has from the driver with a pipeline cache: their names, and the modules they were made of.
+static MADE: Mutex<BTreeSet<(u64, u64)>> = Mutex::new(BTreeSet::new());
+
+/// What the pipeline cache's file holds of this run, for its stamp ([`rt_pso::stamp::copied`]).
+pub(super) fn made() -> MutexGuard<'static, BTreeSet<(u64, u64)>> {
+    MADE.lock().unwrap_or_else(PoisonError::into_inner)
+}
+
+/// Notes the pipeline of `info`, `I`'s create info, which the driver just gave this thread's compile. The same pipeline made
+/// of its parts and as a whole are two; one linked from parts has no stage and is none.
+///
+/// # Safety
+/// `info` is `I`'s create info.
+unsafe fn note<const I: usize>(info: *const c_void) {
+    let Some(name) = SCOPES.with_borrow(|s| s.last().map(|s| s.name)) else {
+        return;
+    };
+    // SAFETY: a create info of this type with its stages.
+    let stages = unsafe {
+        if I == GRAPHICS {
+            let g = &*info.cast::<Graphics>();
+            if g.stage_count == 0 || g.stages.is_null() {
+                return;
+            }
+            std::slice::from_raw_parts(g.stages, g.stage_count as usize)
+        } else {
+            std::slice::from_ref(&(*info.cast::<Compute>()).stage)
+        }
+    };
+    let mix = |h: u64, w: u64| (h ^ w).wrapping_mul(0x9E37_79B9_7F4A_7C15).rotate_left(29);
+    let (mut which, mut words) = (0, 0);
+    for s in stages {
+        let Some(id) = modmap::get(s.module) else {
+            return;
+        };
+        which |= s.stage;
+        words = mix(words, id);
+    }
+    made().insert((mix(name, u64::from(which)), words));
+}
+
 thread_local! {
     static IN_DRIVER: Cell<u64> = const { Cell::new(0) };
 }
@@ -327,14 +373,18 @@ unsafe extern "C" fn create<const I: usize>(
         if watch && n != 1 {
             WATCHED.store(0, Ordering::Relaxed); // (nobody makes several at once)
         }
-        alone(try_only, || match watch && n == 1 {
+        let r = alone(try_only, || match watch && n == 1 {
             true => watched::<I>(info, make),
             false => make(info),
         })
         .unwrap_or_else(|| {
             *out = 0;
             VK_PIPELINE_COMPILE_REQUIRED
-        })
+        });
+        if r == 0 && n == 1 && cache != 0 {
+            note::<I>(info);
+        }
+        r
     }
 }
 
@@ -445,6 +495,7 @@ pub fn enter(kind: u32, shaders: &[u64], state: &[u8]) -> c_int {
     SCOPES.with_borrow_mut(|s| {
         s.push(Scope {
             what,
+            name: Compile::of(PN_COMPILE_PIPELINE, shaders, state).key,
             nowait,
             busy,
             crashed: false,

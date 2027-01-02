@@ -7,12 +7,19 @@
 //! ```text
 //! keep 1 dead <stale count> shaders <n>
 //! <16-digit hex shader key> <16-digit hex entry hash>   (n rows, sorted by key)
+//! pipelines <m>
+//! <16-digit hex name> <16-digit hex words> <0 or 1>     (m rows, sorted)
 //! ```
+//!
+//! The pipeline rows ([`Copied`]) find what the shader rows cannot: the engine edits modules before the driver sees them,
+//! so an engine update, a kit or a switch leaves old pipelines in the file although the library is the same. An older host
+//! stops reading before them.
 //!
 //! Vulkan matches the module and pipeline state, so stale pipelines waste
 //! space without matching changed shaders. Drivers such as Turnip can upload
 //! every cached shader on load. Across updates, DM_VK_PCACHE_KEEP limits the
 //! accumulated stale count as a percentage of the surviving entries.
+use std::collections::BTreeSet;
 use std::io::Read;
 use std::path::Path;
 
@@ -23,6 +30,18 @@ pub struct PnStampEntry {
     pub hash: u64,
 }
 
+/// A pipeline the file holds: its name (the game's shaders and the state, the same at every start), the modules the driver
+/// was given for it, and whether later runs gave it others, so that this copy is never used.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+pub struct Copied {
+    pub name: u64,
+    pub words: u64,
+    pub old: bool,
+}
+
+/// Old copies that take less than this of the file are not worth making its pipelines again.
+const LEAST_WASTE: u128 = 32 << 20;
+
 #[derive(Default)]
 pub struct Stamp {
     /// The library, 0: no stamp.
@@ -32,6 +51,45 @@ pub struct Stamp {
     pub dead: u64,
     /// Sorted by key.
     pub entries: Vec<PnStampEntry>,
+    /// Sorted; empty in the stamp of a host that did not list them.
+    pub copies: Vec<Copied>,
+}
+
+impl Stamp {
+    /// How many of the file's pipelines are in use, and how many are old copies.
+    pub fn counts(&self) -> (usize, usize) {
+        let old = self.copies.iter().filter(|c| c.old).count();
+        (self.copies.len() - old, old)
+    }
+
+    /// Whether a file of `bytes` is better started over: its old copies are more than `pct` percent of the pipelines in
+    /// use and take, by their number, at least [`LEAST_WASTE`]. The bytes they take.
+    pub fn outgrown(&self, bytes: usize, pct: i32) -> Option<usize> {
+        let (used, old) = self.counts();
+        let (used, old, pct) = (used as u128, old as u128, pct.max(0) as u128);
+        let waste = bytes as u128 * old / (used + old).max(1);
+        (old * 100 > used * pct && waste >= LEAST_WASTE).then_some(waste as usize)
+    }
+}
+
+/// The file's pipelines after a run that made `run` (name and words): those, and of `kept` what the run did not make. Such a
+/// copy is old if the run made its pipeline with other modules, and in use again once a run makes it with these.
+pub fn copied(kept: &[Copied], run: &BTreeSet<(u64, u64)>) -> Vec<Copied> {
+    let made = |name| run.range((name, 0)..=(name, u64::MAX)).next().is_some();
+    let now = run.iter().map(|&(name, words)| Copied {
+        name,
+        words,
+        old: false,
+    });
+    let before = kept.iter().filter(|c| !run.contains(&(c.name, c.words)));
+    let mut all: Vec<Copied> = now
+        .chain(before.map(|c| Copied {
+            old: c.old || made(c.name),
+            ..*c
+        }))
+        .collect();
+    all.sort_unstable();
+    all
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -56,7 +114,33 @@ fn hex(s: &str) -> Option<u64> {
         .flatten()
 }
 
-fn table(bytes: &[u8]) -> Option<(u64, Vec<PnStampEntry>)> {
+/// The pipeline rows after the shaders'; none of a list that is cut short or damaged.
+fn pipelines<'a>(mut lines: impl Iterator<Item = &'a str>, most: usize) -> Option<Vec<Copied>> {
+    let n: usize = lines.next()?.strip_prefix("pipelines ")?.parse().ok()?;
+    if n > most {
+        return None;
+    }
+    let mut all = Vec::new();
+    all.try_reserve_exact(n).ok()?;
+    for _ in 0..n {
+        let mut fields = lines.next()?.split_ascii_whitespace();
+        let (name, words) = (hex(fields.next()?)?, hex(fields.next()?)?);
+        let old = match fields.next()? {
+            "0" => false,
+            "1" => true,
+            _ => return None,
+        };
+        if fields.next().is_some() {
+            return None;
+        }
+        all.push(Copied { name, words, old });
+    }
+    all.sort_unstable();
+    all.dedup_by_key(|c| (c.name, c.words));
+    Some(all)
+}
+
+fn table(bytes: &[u8]) -> Option<(u64, Vec<PnStampEntry>, Vec<Copied>)> {
     let mut lines = std::str::from_utf8(bytes).ok()?.lines();
     let (dead, n) = lines
         .next()?
@@ -81,7 +165,8 @@ fn table(bytes: &[u8]) -> Option<(u64, Vec<PnStampEntry>)> {
     }
     entries.sort_unstable_by_key(|e| e.key);
     entries.dedup_by_key(|e| e.key);
-    Some((dead, entries))
+    let copies = pipelines(lines, bytes.len() / 6).unwrap_or_default();
+    Some((dead, entries, copies))
 }
 
 fn parse(bytes: &[u8]) -> Stamp {
@@ -95,8 +180,9 @@ fn parse(bytes: &[u8]) -> Stamp {
         return stamp;
     };
     stamp.lib = lib;
-    if let Some((dead, entries)) = parts.next().and_then(table) {
-        (stamp.table, stamp.dead, stamp.entries) = (true, dead, entries);
+    if let Some((dead, entries, copies)) = parts.next().and_then(table) {
+        (stamp.table, stamp.dead) = (true, dead);
+        (stamp.entries, stamp.copies) = (entries, copies);
     }
     stamp
 }
@@ -161,6 +247,7 @@ pub fn decide(
         return (Decision::Stale, live, changed);
     }
     (out.dead, out.entries) = (dead, kept);
+    out.copies.clone_from(&old.copies);
     let decision = if same {
         Decision::Same
     } else {
@@ -169,8 +256,13 @@ pub fn decide(
     (decision, live, changed)
 }
 
-/// The text of a stamp of `kept`'s entries and this run's, which replace them.
-pub fn format(lib: u64, kept: &Stamp, run: &[PnStampEntry]) -> Option<Vec<u8>> {
+/// The text of a stamp of `kept`'s entries and this run's, which replace them, and of the pipelines it `made` ([`copied`]).
+pub fn format(
+    lib: u64,
+    kept: &Stamp,
+    run: &[PnStampEntry],
+    made: &BTreeSet<(u64, u64)>,
+) -> Option<Vec<u8>> {
     let mut all: Vec<&PnStampEntry> = Vec::new();
     all.try_reserve_exact(run.len() + kept.entries.len()).ok()?;
     all.extend(run.iter().chain(&kept.entries));
@@ -183,11 +275,20 @@ pub fn format(lib: u64, kept: &Stamp, run: &[PnStampEntry]) -> Option<Vec<u8>> {
         kept.dead,
         all.len()
     );
+    let copies = copied(&kept.copies, made);
     let mut text = Vec::new();
-    text.try_reserve_exact(head.len() + all.len() * 34).ok()?;
+    text.try_reserve_exact(head.len() + all.len() * 34 + 32 + copies.len() * 36)
+        .ok()?;
     text.extend(head.bytes());
     for e in all {
         text.extend(format!("{:016x} {:016x}\n", e.key, e.hash).bytes());
+    }
+    if !copies.is_empty() {
+        text.extend(format!("pipelines {}\n", copies.len()).bytes());
+    }
+    for c in copies {
+        let old = u8::from(c.old);
+        text.extend(format!("{:016x} {:016x} {old}\n", c.name, c.words).bytes());
     }
     Some(text)
 }
@@ -204,7 +305,7 @@ mod tests {
 
     /// `lib`'s stamp after a run that kept `kept` and made `run`, as the next run reads it.
     fn save(lib: u64, kept: &Stamp, run: &[PnStampEntry]) -> Stamp {
-        parse(&format(lib, kept, run).unwrap())
+        parse(&format(lib, kept, run, &BTreeSet::new()).unwrap())
     }
 
     #[test]
@@ -240,6 +341,7 @@ mod tests {
             7,
             &kept,
             &entries(&[(4, 0x44), (1, 0x1f), (5, 0), (2, 0x22)]),
+            &BTreeSet::new(),
         )
         .unwrap();
         let mut want = String::from("0000000000000007\nkeep 1 dead 2 shaders 4\n");
@@ -247,6 +349,111 @@ mod tests {
             want += &format!("{key:016x} {hash:016x}\n");
         }
         assert_eq!(String::from_utf8(text).unwrap(), want);
+    }
+
+    /// The stamp after a run of library 7 that kept `kept` and made the pipelines `made`, as the next run reads it.
+    fn after(kept: &Stamp, made: &[(u64, u64)]) -> Stamp {
+        let made = made.iter().copied().collect();
+        parse(&format(7, kept, &[], &made).unwrap())
+    }
+
+    fn listed(s: &Stamp) -> Vec<(u64, u64, bool)> {
+        s.copies.iter().map(|c| (c.name, c.words, c.old)).collect()
+    }
+
+    #[test]
+    fn a_pipeline_made_of_other_modules_leaves_an_old_copy() {
+        let first = after(&Stamp::default(), &[(1, 0xa), (2, 0xa), (3, 0xa), (3, 0xb)]);
+        assert_eq!(first.counts(), (4, 0));
+        // 1 and 3 are made of other modules, 2 is not made in this run: nothing is known about it
+        let second = after(&first, &[(1, 0xc), (3, 0xc)]);
+        let want = [
+            (1, 0xa, true),
+            (1, 0xc, false),
+            (2, 0xa, false),
+            (3, 0xa, true),
+            (3, 0xb, true),
+            (3, 0xc, false),
+        ];
+        assert_eq!(listed(&second), want);
+        // a run that makes nothing changes nothing
+        assert_eq!(listed(&after(&second, &[])), want);
+        // back to the modules of the first: its copies are in use again, those of the second are old
+        let third = after(&second, &[(1, 0xa), (3, 0xa), (3, 0xb)]);
+        let want = [
+            (1, 0xa, false),
+            (1, 0xc, true),
+            (2, 0xa, false),
+            (3, 0xa, false),
+            (3, 0xb, false),
+            (3, 0xc, true),
+        ];
+        assert_eq!(listed(&third), want);
+    }
+
+    #[test]
+    fn a_file_is_started_over_for_enough_old_copies_only() {
+        let of = |used: u64, old: u64| {
+            let row = |name, old| Copied {
+                name,
+                words: 1,
+                old,
+            };
+            let all = (0..used).map(|i| row(i, false));
+            Stamp {
+                copies: all.chain((0..old).map(|i| row(used + i, true))).collect(),
+                ..Stamp::default()
+            }
+        };
+        const MB: usize = 1 << 20;
+        // (a stamp without pipelines says nothing)
+        assert_eq!(of(0, 0).outgrown(900 * MB, 0), None);
+        assert_eq!(of(100, 50).outgrown(900 * MB, 50), None);
+        assert_eq!(of(100, 51).outgrown(151 * MB, 50), Some(51 * MB));
+        assert_eq!(of(100, 51).outgrown(151 * MB, 60), None);
+        // a small file costs little to carry
+        assert_eq!(of(100, 100).outgrown(63 * MB, 50), None);
+        assert_eq!(of(100, 100).outgrown(64 * MB, 50), Some(32 * MB));
+        assert_eq!(of(0, 9).outgrown(64 * MB, 50), Some(64 * MB));
+        assert_eq!(of(100, 50).outgrown(150 * MB, -1), Some(50 * MB));
+    }
+
+    #[test]
+    fn a_damaged_list_of_pipelines_is_none() {
+        let read = |rows: &str| {
+            let s = parse(format!("7\nkeep 1 dead 0 shaders 1\n1 b1\n{rows}").as_bytes());
+            assert_eq!((s.table, s.entries.len()), (true, 1), "{rows}");
+            listed(&s)
+        };
+        assert_eq!(
+            read("pipelines 2\n2 b 1\n1 a 0\n"),
+            [(1, 0xa, false), (2, 0xb, true)]
+        );
+        for bad in [
+            "",
+            "pipelines 2\n1 a 0\n",
+            "pipelines 1\n1 a 2\n",
+            "pipelines 1\n1 a\n",
+            "pipelines 1\n1 a 0 0\n",
+            "pipelines 99999999999\n1 a 0\n",
+            "pipes 1\n1 a 0\n",
+        ] {
+            assert_eq!(read(bad), [], "{bad}");
+        }
+    }
+
+    #[test]
+    fn another_library_keeps_the_list_of_pipelines() {
+        let mut old = after(&Stamp::default(), &[(1, 0xa)]);
+        old.entries = entries(&[(5, 0x55)]);
+        let mut out = Stamp::default();
+        let (d, ..) = decide(&old, 8, 50, |_| 0x55, &mut out);
+        assert_eq!(
+            (d, listed(&out)),
+            (Decision::Carried, vec![(1, 0xa, false)])
+        );
+        let (d, ..) = decide(&old, 8, 50, |_| 0x66, &mut out);
+        assert_eq!((d, listed(&out)), (Decision::Stale, vec![]));
     }
 
     #[test]
@@ -295,6 +502,7 @@ mod tests {
                 table: true,
                 dead,
                 entries: entries(&[(1, 1), (2, 2)][..n]),
+                copies: Vec::new(),
             };
             assert_eq!(
                 run(&old, 2, 50, &entries(&[(1, 1)])).0,

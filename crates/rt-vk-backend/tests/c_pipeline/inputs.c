@@ -142,6 +142,8 @@ static void said_files(const char *dir) {
             n = left;
             if (!count) continue;
         }
+        uint8_t *listed = strstr(names[i], ".lib") ? memmem(all, n, "\npipelines ", 11) : NULL;
+        if (listed) n = (size_t)(listed - all) + 1;   // (the pipelines a stamp lists after its shaders are new)
 #endif
         if (strstr(names[i], ".sidx") && n > 16) qsort(all + 16, (n - 16) / 24, 24, by_bytes);   // (a hash table's order)
 #ifndef NEW

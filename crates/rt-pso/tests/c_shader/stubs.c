@@ -64,6 +64,8 @@ static void said(const char *format, ...) {   // an event: its text
         reworded(text, &n, " and 0 ms of rests", "");   // the saver thread's rests (a cache as small as these has none)
         reworded(text, &n, " bytes, nothing new for ", " bytes written to ");   // a file that has them all is left: the same file after it
     }
+    char *stale = strstr(text, " stale; "), *copies = stale ? strstr(stale, " old copies)") : NULL;
+    if (copies) { memmove(stale + 6, copies + 11, strlen(copies + 11) + 1); n = (int)strlen(text); }   // the pipelines a cache's stamp lists are new
 #endif
     events++;
     if (trace) puts(text);

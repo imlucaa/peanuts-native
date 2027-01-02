@@ -323,10 +323,19 @@ impl Cache {
                 "pipeline cache {path} ({n} bytes) is not stamped with its shader library: started empty (it may hold every library's shaders, which would all be loaded; the next save replaces it)"
             )),
         }
-        if !d.reads() {
+        let outgrown = d.reads().then(|| kept.outgrown(n, keep)).flatten();
+        if let Some(waste) = outgrown {
+            let (used, old) = kept.counts();
+            log(&format!(
+                "pipeline cache {path} ({n} bytes): started empty, about {} MB of it are {old} old copies of pipelines whose shaders the engine edits differently now ({used} are in use), over DM_VK_PCACHE_KEEP={keep}%: this start makes its pipelines again",
+                waste / 1_000_000
+            ));
+        }
+        let read = d.reads() && outgrown.is_none();
+        if !read {
             *kept = Stamp::default();
         }
-        d.reads()
+        read
     }
 
     fn create(&self, data: &[u8]) -> Result<u64, c_int> {
@@ -388,8 +397,9 @@ impl Cache {
                     () => "(not kept: no DM_TEMP or HOME)",
                 };
                 let kept = &saves.kept;
+                let (used, old) = kept.counts();
                 log(&format!(
-                    "pipeline cache {path}: {n} bytes read (its stamp lists {} shaders, {} stale)",
+                    "pipeline cache {path}: {n} bytes read (its stamp lists {} shaders, {} stale; {used} pipelines in use, {old} old copies)",
                     kept.entries.len(),
                     kept.dead
                 ));
@@ -542,7 +552,7 @@ impl Cache {
         if library == 0 {
             return None;
         }
-        stamp::format(library, kept, &shaders::made())
+        stamp::format(library, kept, &shaders::made(), &compile::made())
     }
 
     /// `now`: on the thread that asks, which waits for it; else on the saving thread.
