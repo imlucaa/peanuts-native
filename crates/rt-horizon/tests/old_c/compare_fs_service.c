@@ -176,8 +176,8 @@ static Result call_closed_io(const char *op, uint64_t h, Result (*fn)(void *), v
     if (strstr(buf, "<service>")) TRACE("<service>");
     if (strstr(buf, "<save>")) TRACE("<save>");
     if (is_rust) {
-        // Closed non-image handles short-circuit before pwrite/ftruncate (log_bad_fd caps output at 8 lines).
-        if (r != 0x2a2 || strstr(buf, "pwrite") || strstr(buf, "ftruncate") || (strstr(buf, "[dm]") && !strstr(buf, "closed or invalid handle")))
+        // Closed non-image handles short-circuit before guest-memory prepare or host syscalls (log_bad_fd caps output at 8 lines).
+        if (r != 0x2a2 || strstr(buf, "pwrite") || strstr(buf, "ftruncate") || strstr(buf, "pread") || strstr(buf, "fstat") || strstr(buf, "<prepare") || (strstr(buf, "[dm]") && !strstr(buf, "closed or invalid handle")))
             TRACE("BAD_CLOSED_RUST %s h=%#llx r=%x buf=[%s]\n", op, (unsigned long long)h, r, buf);
     } else if (r != 0x2a2) {
         TRACE("BAD_CLOSED_C %s h=%#llx r=%x buf=[%s]\n", op, (unsigned long long)h, r, buf);
@@ -186,8 +186,11 @@ static Result call_closed_io(const char *op, uint64_t h, Result (*fn)(void *), v
 }
 struct resize_args { uint64_t h; int64_t n; };
 struct write_args { uint64_t h; int64_t off; const void *b; size_t n; };
+struct size_args { uint64_t h; int64_t *n; };
+struct read_args { uint64_t h; int64_t off; size_t n; int exact; };
 static Result do_resize(void *p) { struct resize_args *a = p; return CALL(Result, "_ZN2nn2fs11SetFileSizeENS0_10FileHandleEl", (uint64_t, int64_t))(a->h, a->n); }
 static Result do_write(void *p) { struct write_args *a = p; return CALL(Result, "_ZN2nn2fs9WriteFileENS0_10FileHandleElPKvmRKNS0_11WriteOptionE", (uint64_t, int64_t, const void *, size_t, const void *))(a->h, a->off, a->b, a->n, NULL); }
+static Result do_size(void *p) { struct size_args *a = p; return CALL(Result, "_ZN2nn2fs11GetFileSizeEPlNS0_10FileHandleE", (int64_t *, uint64_t))(a->n, a->h); }
 static Result g_open(uint64_t *h, const char *p, int mode) {
     Result r = CALL(Result, "_ZN2nn2fs8OpenFileEPNS0_10FileHandleEPKci", (uint64_t *, const char *, int))(h, p, mode);
     if (!r && *h) { uint64_t d = *h >> 4; if ((d >> 58) != 1 && d < 65536) fd_open[d] = 1; }
@@ -198,7 +201,18 @@ static void g_close(uint64_t h) {
     uint64_t d = h >> 4; if ((d >> 58) != 1 && d < 65536) fd_open[d] = 0;
     TRACE(" = CloseFile\n");
 }
-static Result g_size(uint64_t h) { int64_t n = -1; Result r = CALL(Result, "_ZN2nn2fs11GetFileSizeEPlNS0_10FileHandleE", (int64_t *, uint64_t))(&n, h); TRACE("%lld", (long long)n); return ANSWER("GetFileSize", r); }
+static Result g_size(uint64_t h) {
+    int64_t n = -1;
+    if (is_closed_fd_handle(h)) {
+        struct size_args a = {h, &n};
+        Result r = call_closed_io("GetFileSize", h, do_size, &a);
+        if (n != -1) TRACE("BAD_CLOSED_SIZE h=%#llx n=%lld\n", (unsigned long long)h, (long long)n);
+        return r;
+    }
+    Result r = CALL(Result, "_ZN2nn2fs11GetFileSizeEPlNS0_10FileHandleE", (int64_t *, uint64_t))(&n, h);
+    TRACE("%lld", (long long)n);
+    return ANSWER("GetFileSize", r);
+}
 static Result g_resize(uint64_t h, int64_t n) {
     if (is_closed_fd_handle(h)) { struct resize_args a = {h, n}; return call_closed_io("SetFileSize", h, do_resize, &a); }
     return ANSWER("SetFileSize", CALL(Result, "_ZN2nn2fs11SetFileSizeENS0_10FileHandleEl", (uint64_t, int64_t))(h, n));
@@ -209,8 +223,21 @@ static Result g_write(uint64_t h, int64_t off, const void *b, size_t n) {
 }
 static uint64_t sum(const void *p, size_t n) { uint64_t h = 14695981039346656037ull; for (size_t i = 0; i < n; i++) h = (h ^ ((const uint8_t *)p)[i]) * 1099511628211ull; return h; }
 static size_t last_got;
+static Result do_read(void *p) {
+    struct read_args *a = p;
+    return a->exact ? CALL(Result, "_ZN2nn2fs8ReadFileENS0_10FileHandleElPvm", (uint64_t, int64_t, void *, size_t))(a->h, a->off, buffer, a->n)
+                    : CALL(Result, "_ZN2nn2fs8ReadFileEPmNS0_10FileHandleElPvm", (size_t *, uint64_t, int64_t, void *, size_t))(&last_got, a->h, a->off, buffer, a->n);
+}
 static Result g_read(uint64_t h, int64_t off, size_t n, int exact) {
     memset(buffer, 0x5a, sizeof buffer); last_got = 7;
+    if (is_closed_fd_handle(h)) {
+        struct read_args a = {h, off, n, exact};
+        Result r = call_closed_io("ReadFile", h, do_read, &a);
+        if (is_rust && !exact && last_got != 0) TRACE("BAD_CLOSED_RUST_GOT %zu\n", last_got);
+        if (!is_rust && !exact && last_got != 7) TRACE("BAD_CLOSED_C_GOT %zu\n", last_got);
+        TRACE("%016llx\n", (unsigned long long)sum(buffer, sizeof buffer));
+        return r;
+    }
     Result r = exact ? CALL(Result, "_ZN2nn2fs8ReadFileENS0_10FileHandleElPvm", (uint64_t, int64_t, void *, size_t))(h, off, buffer, n)
                      : CALL(Result, "_ZN2nn2fs8ReadFileEPmNS0_10FileHandleElPvm", (size_t *, uint64_t, int64_t, void *, size_t))(&last_got, h, off, buffer, n);
     TRACE("%zu %016llx", last_got, (unsigned long long)sum(buffer, sizeof buffer)); return ANSWER("ReadFile", r);
