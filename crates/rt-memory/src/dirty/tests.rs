@@ -38,11 +38,17 @@ thread_local! {
     static FAIL: Cell<(Fail, c_int)> = const { Cell::new((Fail::Nothing, 0)) };
     /// Runs before this thread's next `mprotect` to read-only.
     static BEFORE: RefCell<Option<Before>> = const { RefCell::new(None) };
+    /// Thread-local count and last `(addr, len)` of `PROT_READ` calls issued by this thread.
+    static RO_CALLS: Cell<(usize, usize, usize)> = const { Cell::new((0, 0, 0)) };
 }
 
 /// The tracker's `mprotect` in these tests.
 pub(super) unsafe fn mprotect(at: *mut c_void, len: usize, protection: c_int) -> c_int {
     let (fail, of) = FAIL.get();
+    if protection == PROT_READ {
+        let (n, _, _) = RO_CALLS.get();
+        RO_CALLS.set((n + 1, at.addr(), len));
+    }
     if protection == PROT_READ
         && let Some(before) = BEFORE.take()
     {
@@ -1069,4 +1075,48 @@ fn set_span_fault_run_caps_expansion_and_slot_reuse_resets_to_global() {
     if let Err(payload) = res {
         std::panic::resume_unwind(payload);
     }
+}
+
+#[test]
+fn protect_bridges_small_protected_islands_trims_edges_and_respects_cap() {
+    let m = Memory::pool(10);
+    m.protect(0, 10);
+    // All-PROTECTED range issues zero `mprotect(PROT_READ)` calls.
+    RO_CALLS.set((0, 0, 0));
+    m.protect(0, 10);
+    assert_eq!(RO_CALLS.get().0, 0);
+
+    // Release pages 2, 5, 7 -> [P, P, N, P, P, N, P, N, P, P].
+    // Leading [0..2) and trailing [8..10) must be trimmed; internal islands [3..5) and [6..7)
+    // must be bridged into one `mprotect(PROT_READ)` covering [2..8).
+    pn_mem_dirty_before_write(m.page(2), page());
+    pn_mem_dirty_before_write(m.page(5), page());
+    pn_mem_dirty_before_write(m.page(7), page());
+    assert_eq!(
+        m.states(),
+        [
+            PROTECTED, PROTECTED, NONE, PROTECTED, PROTECTED, NONE, PROTECTED, NONE, PROTECTED,
+            PROTECTED,
+        ]
+    );
+    RO_CALLS.set((0, 0, 0));
+    let stamp = m.protect(0, 10);
+    let (calls, last_at, last_len) = RO_CALLS.get();
+    assert_eq!(calls, 1, "expected zebra holes to coalesce into 1 mprotect");
+    assert_eq!(last_at, m.page(2).addr(), "leading PROTECTED pages must be trimmed");
+    assert_eq!(last_len, 6 * page(), "trailing PROTECTED pages must be trimmed");
+    assert_eq!(m.states(), [PROTECTED; 10]);
+    assert!(!m.since(0, 10, stamp));
+    m.write(5);
+    assert!(m.since(5, 1, stamp));
+
+    // Island of 18 PROTECTED pages (> MAX_BRIDGE_PAGES = 16) must stay split into 2 calls.
+    let big = Memory::pool(20);
+    big.protect(0, 20);
+    pn_mem_dirty_before_write(big.page(0), page());
+    pn_mem_dirty_before_write(big.page(19), page());
+    RO_CALLS.set((0, 0, 0));
+    big.protect(0, 20);
+    assert_eq!(RO_CALLS.get().0, 2, "large protected island must not be bridged");
+    assert_eq!(big.states(), [PROTECTED; 20]);
 }

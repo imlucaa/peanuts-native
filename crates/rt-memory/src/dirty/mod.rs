@@ -345,34 +345,61 @@ impl Range {
     /// Protects the pages `first..=last`, with one `mprotect` for each run of writable ones: page by page the first upload of large
     /// textures made thousands of calls a frame.
     ///
-    /// Pages that are protected end a run. A busy one is waited for, after the run so far is done, and looked at again: a release
-    /// in progress leaves it writable with a generation the caller's stamp may cover, so passed over, its later writes would
-    /// never fault.
+    /// Small islands of already-`PROTECTED` pages (up to `MAX_BRIDGE_PAGES`) inside an open run are held `BUSY` so a single
+    /// `mprotect(PROT_READ)` spans the whole run without letting a concurrent release race ahead of it. Leading and trailing
+    /// `PROTECTED` pages are never passed to `mprotect`. A busy page ends the run so far, is waited for, and is checked again:
+    /// a release in progress leaves it writable with a generation the caller's stamp may cover, so passed over, its later writes
+    /// would never fault.
     fn protect(&self, first: usize, last: usize, held: &mut Held, failed: &mut Failed) -> bool {
+        const MAX_BRIDGE_PAGES: usize = 16;
         let ever = &self.pages().ever;
-        let (mut run, mut fresh, mut blocks) = (None, false, false);
+        let mut run: Option<usize> = None;
+        let mut last_none: usize = 0;
+        let mut bridged: usize = 0;
+        let mut fresh = false;
+        let mut blocks = false;
         let mut page = first;
         while page <= last + 1 {
-            let took = if page <= last {
+            let mut took = if page <= last {
                 self.take(page, NONE)
             } else {
                 Err(NONE)
             };
             if took.is_ok() {
                 run.get_or_insert(page);
+                last_none = page;
+                bridged = 0;
                 let new = !ever[page].swap(true, Relaxed);
                 if new && !fresh {
                     blocks |= held.first_protected();
                 }
                 fresh = new;
-            } else {
-                fresh = false;
-                if let Some(start) = run.take() {
-                    self.protect_run(start, page, failed);
-                }
-                if took == Err(BUSY) && self.wait(page) {
+                page += 1;
+                continue;
+            }
+            if run.is_some() && page <= last && bridged < MAX_BRIDGE_PAGES && took == Err(PROTECTED)
+            {
+                took = self.take(page, PROTECTED);
+                if took.is_ok() {
+                    fresh = false;
+                    bridged += 1;
+                    page += 1;
                     continue;
                 }
+                if took == Err(NONE) {
+                    continue;
+                }
+            }
+            fresh = false;
+            if let Some(start) = run.take() {
+                self.protect_run(start, last_none + 1, failed);
+                for p in (last_none + 1)..page {
+                    self.set_state(p, PROTECTED);
+                }
+                bridged = 0;
+            }
+            if took == Err(BUSY) && self.wait(page) {
+                continue;
             }
             page += 1;
         }
