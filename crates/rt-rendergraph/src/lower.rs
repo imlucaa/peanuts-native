@@ -503,6 +503,14 @@ impl QueueState {
 }
 
 const DEAD_NIL: u32 = u32::MAX;
+const DEAD_INLINE: usize = 16;
+
+#[derive(Copy, Clone, Debug, Default)]
+struct InlineDead {
+    serial: u64,
+    view: u64,
+    asp: u8,
+}
 
 #[derive(Copy, Clone, Debug)]
 struct DeadNode {
@@ -515,10 +523,15 @@ fn dead_serial_bit(serial: u64) -> u64 {
     1u64 << ((serial.wrapping_mul(0x9e37_79b9_7f4a_7c15) >> 58) & 63)
 }
 
-/// Arena-backed `(serial, view) -> aspect_mask` set with O(1) insert/lookup/remove-by-serial
-/// and a 64-bit Bloom filter for single-instruction negative lookups. Reused across submissions.
+/// Inline-first, arena-backed `(serial, view) -> aspect_mask` set with O(1) spilled
+/// insert/lookup/remove-by-serial and a 64-bit Bloom filter for single-instruction negative
+/// lookups. Keeps up to [`DEAD_INLINE`] entries inline to avoid hashing for typical passes and
+/// reuses its heap allocations across submissions.
 #[derive(Clone, Debug, Default)]
 struct DeadSet {
+    inline: [InlineDead; DEAD_INLINE],
+    inline_len: usize,
+    spilled: bool,
     heads: std::collections::HashMap<u64, u32>,
     nodes: Vec<DeadNode>,
     free: Vec<u32>,
@@ -532,20 +545,18 @@ impl DeadSet {
     }
 
     fn clear(&mut self) {
-        if self.len > 0 || !self.heads.is_empty() {
+        if self.spilled || !self.heads.is_empty() {
             self.heads.clear();
             self.nodes.clear();
             self.free.clear();
-            self.bloom = 0;
-            self.len = 0;
         }
+        self.inline_len = 0;
+        self.spilled = false;
+        self.bloom = 0;
+        self.len = 0;
     }
 
-    fn add(&mut self, key: (u64, u64), asp: u8) {
-        if asp == 0 || key.0 == 0 {
-            return;
-        }
-        self.bloom |= dead_serial_bit(key.0);
+    fn add_spilled(&mut self, key: (u64, u64), asp: u8) {
         if let Some(&head) = self.heads.get(&key.0) {
             let mut cur = head;
             while cur != DEAD_NIL {
@@ -596,8 +607,62 @@ impl DeadSet {
         }
     }
 
+    fn spill(&mut self) {
+        let count = self.inline_len;
+        self.inline_len = 0;
+        self.len = 0;
+        self.spilled = true;
+        for i in 0..count {
+            let e = self.inline[i];
+            self.add_spilled((e.serial, e.view), e.asp);
+        }
+    }
+
+    fn add(&mut self, key: (u64, u64), asp: u8) {
+        if asp == 0 || key.0 == 0 {
+            return;
+        }
+        self.bloom |= dead_serial_bit(key.0);
+        if !self.spilled {
+            for e in &mut self.inline[..self.inline_len] {
+                if e.serial == key.0 && e.view == key.1 {
+                    e.asp |= asp;
+                    return;
+                }
+            }
+            if self.inline_len < DEAD_INLINE {
+                self.inline[self.inline_len] = InlineDead {
+                    serial: key.0,
+                    view: key.1,
+                    asp,
+                };
+                self.inline_len += 1;
+                self.len += 1;
+                return;
+            }
+            self.spill();
+        }
+        self.add_spilled(key, asp);
+    }
+
     fn remove_serial(&mut self, serial: u64, asp: u8) {
         if self.len == 0 || serial == 0 || asp == 0 || (self.bloom & dead_serial_bit(serial)) == 0 {
+            return;
+        }
+        if !self.spilled {
+            let mut i = 0;
+            while i < self.inline_len {
+                if self.inline[i].serial == serial {
+                    self.inline[i].asp &= !asp;
+                    if self.inline[i].asp == 0 {
+                        self.inline_len -= 1;
+                        self.inline[i] = self.inline[self.inline_len];
+                        self.len -= 1;
+                        continue;
+                    }
+                }
+                i += 1;
+            }
             return;
         }
         let Some(&head) = self.heads.get(&serial) else {
@@ -633,6 +698,14 @@ impl DeadSet {
         if self.len == 0 || serial == 0 || (self.bloom & dead_serial_bit(serial)) == 0 {
             return 0;
         }
+        if !self.spilled {
+            for e in &self.inline[..self.inline_len] {
+                if e.serial == serial && e.view == view {
+                    return e.asp;
+                }
+            }
+            return 0;
+        }
         let Some(&head) = self.heads.get(&serial) else {
             return 0;
         };
@@ -649,6 +722,14 @@ impl DeadSet {
 
     fn drain_into(&mut self, dst: &mut DeadSet) {
         if self.len == 0 {
+            return;
+        }
+        if !self.spilled {
+            for i in 0..self.inline_len {
+                let e = self.inline[i];
+                dst.add((e.serial, e.view), e.asp);
+            }
+            self.clear();
             return;
         }
         for (&serial, &head) in &self.heads {
@@ -1300,17 +1381,42 @@ impl Lowered {
     }
 
     fn quiet_breaks_into(&self, b: &mut Vec<(u32, bool)>) {
-        let stops = self.ops.iter().filter_map(|&(i, ref op)| {
-            let ends = match op {
-                PlanOp::Work => true,
-                PlanOp::TfEnd => !self.tf_pass,
-                _ => false,
-            };
-            ends.then_some((i, false))
-        });
+        debug_assert!(self.loud.windows(2).all(|w| w[0] <= w[1]));
+        debug_assert!(self.ops.windows(2).all(|w| w[0].0 <= w[1].0));
         b.clear();
-        b.extend(self.loud.iter().map(|&i| (i, true)).chain(stops));
-        b.sort_unstable();
+        let mut loud = self.loud.iter().copied().peekable();
+        let mut stops = self
+            .ops
+            .iter()
+            .filter_map(|&(i, ref op)| {
+                let ends = match op {
+                    PlanOp::Work => true,
+                    PlanOp::TfEnd => !self.tf_pass,
+                    _ => false,
+                };
+                ends.then_some(i)
+            })
+            .peekable();
+        b.reserve(self.loud.len());
+        loop {
+            let next = match (loud.peek().copied(), stops.peek().copied()) {
+                (Some(l), Some(s)) => Some((s <= l, l, s)),
+                (Some(l), None) => Some((false, l, 0)),
+                (None, Some(s)) => Some((true, 0, s)),
+                (None, None) => None,
+            };
+            match next {
+                Some((true, _, s)) => {
+                    b.push((s, false));
+                    stops.next();
+                }
+                Some((false, l, _)) => {
+                    b.push((l, true));
+                    loud.next();
+                }
+                None => break,
+            }
+        }
     }
 
     /// Rule L8's dead-store marks (`SkeletonPlan::l8_dc_at`): backward intra-submission analysis
@@ -4952,5 +5058,113 @@ mod tests {
         assert_eq!(plan.quiet_breaks.as_ptr(), qb_ptr);
         assert_eq!(plan.ds_marks.as_ptr(), ds_ptr);
         assert_eq!(plan.l8_marks.as_ptr(), l8_ptr);
+    }
+
+    #[test]
+    fn dead_set_stays_inline_up_to_cap_then_spills_and_resets() {
+        let mut ds = DeadSet::default();
+        for s in 1u64..=DEAD_INLINE as u64 {
+            ds.add((s, s * 3), L8_ASP_COLOR);
+        }
+        assert!(!ds.spilled);
+        assert!(ds.heads.is_empty());
+        assert_eq!(ds.len, DEAD_INLINE);
+
+        // Updating an existing inline entry must not spill.
+        ds.add((DEAD_INLINE as u64, DEAD_INLINE as u64 * 3), L8_ASP_DEPTH);
+        assert!(!ds.spilled);
+        assert_eq!(
+            ds.get_asp(DEAD_INLINE as u64, DEAD_INLINE as u64 * 3),
+            L8_ASP_COLOR | L8_ASP_DEPTH
+        );
+
+        // Removing an inline entry (swap-remove) must preserve all remaining entries.
+        ds.remove_serial(1, L8_ASP_COLOR);
+        assert!(!ds.spilled);
+        assert_eq!(ds.len, DEAD_INLINE - 1);
+        assert_eq!(ds.get_asp(1, 3), 0);
+        for s in 2u64..DEAD_INLINE as u64 {
+            assert_eq!(ds.get_asp(s, s * 3), L8_ASP_COLOR);
+        }
+
+        // Re-adding up to DEAD_INLINE still stays inline, then +1 spills cleanly.
+        ds.add((1, 3), L8_ASP_STENCIL);
+        assert!(!ds.spilled);
+        ds.add((100, 300), L8_ASP_COLOR);
+        assert!(ds.spilled);
+        assert_eq!(ds.len, DEAD_INLINE + 1);
+        assert_eq!(ds.get_asp(1, 3), L8_ASP_STENCIL);
+        assert_eq!(ds.get_asp(100, 300), L8_ASP_COLOR);
+        assert_eq!(
+            ds.get_asp(DEAD_INLINE as u64, DEAD_INLINE as u64 * 3),
+            L8_ASP_COLOR | L8_ASP_DEPTH
+        );
+
+        // clear() returns to inline mode while preserving spilled HashMap capacity.
+        let cap = ds.heads.capacity();
+        assert!(cap >= DEAD_INLINE + 1);
+        ds.clear();
+        assert!(ds.is_empty());
+        assert!(!ds.spilled);
+        assert_eq!(ds.heads.capacity(), cap);
+        ds.add((7, 9), L8_ASP_DEPTH);
+        assert!(!ds.spilled);
+        assert_eq!(ds.get_asp(7, 9), L8_ASP_DEPTH);
+
+        // Inline drain_into inline must never touch HashMap.
+        let mut dst = DeadSet::default();
+        ds.drain_into(&mut dst);
+        assert!(ds.is_empty());
+        assert!(!dst.spilled);
+        assert!(dst.heads.is_empty());
+        assert_eq!(dst.get_asp(7, 9), L8_ASP_DEPTH);
+    }
+
+    #[test]
+    fn quiet_breaks_merge_matches_sort_reference() {
+        let cases: &[(bool, &[u32], &[(u32, PlanOp)])] = &[
+            (false, &[], &[]),
+            (false, &[2, 5, 9], &[]),
+            (false, &[], &[(1, PlanOp::Work), (4, PlanOp::TfEnd)]),
+            (
+                false,
+                &[0, 3, 5, 8],
+                &[
+                    (1, PlanOp::Barrier),
+                    (3, PlanOp::Work),
+                    (6, PlanOp::TfEnd),
+                    (8, PlanOp::TfEnd),
+                ],
+            ),
+            (
+                true,
+                &[2, 6],
+                &[(1, PlanOp::TfEnd), (4, PlanOp::Work), (6, PlanOp::TfEnd)],
+            ),
+        ];
+        for &(tf_pass, loud, ops) in cases {
+            let l = Lowered {
+                tf_pass,
+                loud: loud.to_vec(),
+                ops: ops.to_vec(),
+                ..Lowered::default()
+            };
+            let mut got = Vec::new();
+            l.quiet_breaks_into(&mut got);
+            let mut expected: Vec<(u32, bool)> = loud
+                .iter()
+                .map(|&i| (i, true))
+                .chain(ops.iter().filter_map(|&(i, ref op)| {
+                    let ends = match op {
+                        PlanOp::Work => true,
+                        PlanOp::TfEnd => !tf_pass,
+                        _ => false,
+                    };
+                    ends.then_some((i, false))
+                }))
+                .collect();
+            expected.sort_unstable();
+            assert_eq!(got, expected);
+        }
     }
 }

@@ -1039,14 +1039,13 @@ impl ShadowState {
                     ok
                 } else {
                     match p.deferred.take() {
-                        Some(d) => {
-                            let (mut l, cfg) = *d;
+                        Some(mut d) => {
                             let ok = if self.no_compare {
-                                p.outcomes.len() == l.conds as usize
+                                p.outcomes.len() == d.0.conds as usize
                             } else {
-                                let ok = l.resolve(&p.outcomes);
+                                let ok = d.0.resolve(&p.outcomes);
                                 if ok {
-                                    p.plan = l.plan(cfg);
+                                    p.plan = d.0.plan(d.1);
                                 }
                                 ok
                             };
@@ -1054,16 +1053,14 @@ impl ShadowState {
                             // shortcut: assumes no later submission of this queue was lowered before
                             // this done; a parked submission would need the outcome per queue sequence
                             if let (Some(c), Some(q)) =
-                                (l.cond_in_force(), self.queues.get_mut(&p.queue))
+                                (d.0.cond_in_force(), self.queues.get_mut(&p.queue))
                             {
                                 q.cond_outcome = ok.then(|| p.outcomes[c as usize]);
                             }
-                            if self.no_compare {
-                                if self.spare.len() < 16 {
-                                    self.spare.push(l);
-                                }
-                            } else if ok && p.plan.ub_in_pass > 0 {
-                                p.replan = Some(Box::new((l, cfg)));
+                            if !self.no_compare && ok && p.plan.ub_in_pass > 0 {
+                                p.replan = Some(d);
+                            } else if self.spare.len() < 16 {
+                                self.spare.push(d.0);
                             }
                             ok
                         }
@@ -1098,17 +1095,19 @@ impl ShadowState {
                             .take_while(|x| x.last_op == at)
                             .any(|x| x.end.code() == cause)
                 };
-                if let Some(r) = p.replan.take()
-                    && p.observed.iter().any(unplanned)
-                {
-                    let (l, cfg) = *r;
-                    let mut flushes: Vec<(u32, u32)> = p
-                        .observed
-                        .iter()
-                        .map(|&(at, b)| (at, b & PN_RG_END_CAUSE_MASK))
-                        .collect();
-                    flushes.sort_by_key(|f| f.0);
-                    p.plan = l.plan_flushed(cfg, &flushes);
+                if let Some(r) = p.replan.take() {
+                    if p.observed.iter().any(unplanned) {
+                        let mut flushes: Vec<(u32, u32)> = p
+                            .observed
+                            .iter()
+                            .map(|&(at, b)| (at, b & PN_RG_END_CAUSE_MASK))
+                            .collect();
+                        flushes.sort_by_key(|f| f.0);
+                        p.plan = r.0.plan_flushed(r.1, &flushes);
+                    }
+                    if self.spare.len() < 16 {
+                        self.spare.push(r.0);
+                    }
                 }
                 if p.gpu_cond {
                     p.uncertain |= UNCERTAIN_RENDER_COND;
@@ -4160,5 +4159,39 @@ mod tests {
         assert!(reused.outcomes.is_empty());
         assert!(reused.observed.is_empty());
         assert!(reused.outcomes.capacity() >= 3 && reused.observed.capacity() >= 1);
+    }
+
+    #[test]
+    fn done_recycles_lowered_from_deferred_and_replan_paths() {
+        let mut st = ShadowState::default();
+        let make_pending = |deferred, replan| {
+            Box::new(Pending {
+                plan: SkeletonPlan::default(),
+                ops: 0,
+                uncertain: 0,
+                uncertain_hard: 0,
+                gpu_cond: false,
+                deferred,
+                cond_only: None,
+                replan,
+                early: false,
+                marks_only: false,
+                outcomes: Vec::new(),
+                queue: 1,
+                observed: Vec::new(),
+            })
+        };
+
+        // Deferred path in compare mode without ub_in_pass returns Lowered to spare.
+        let deferred = Some(Box::new((Lowered::default(), SkeletonConfig::default())));
+        st.open.insert(1, Current::Planned(make_pending(deferred, None)));
+        st.done(1);
+        assert_eq!(st.spare.len(), 1);
+
+        // Replan path returns Lowered to spare even when no unplanned flush occurs.
+        let replan = Some(Box::new((Lowered::default(), SkeletonConfig::default())));
+        st.open.insert(2, Current::Planned(make_pending(None, replan)));
+        st.done(2);
+        assert_eq!(st.spare.len(), 2);
     }
 }
