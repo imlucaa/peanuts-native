@@ -1341,21 +1341,13 @@ static GATHERED: Mutex<Gathered> = Mutex::new(Gathered {
     lower_left: 0,
 });
 
-/// Replays on the game's thread (`DM_VK_WORKER=0`, or no worker thread): with the host's FPCR (`vka_fpenv.h`) for the recording and
+/// Replays on the game's thread (`DM_VK_WORKER=0`, or no worker thread): with the host's FPCR ([`crate::fp_env`]) for the recording and
 /// what the driver compiles meanwhile, and the game's put back before the call returns to it.
 fn inline<R>(f: impl FnOnce() -> R) -> R {
     // SAFETY: no name.
-    let _was = unsafe { vka_fp_host(null()) };
+    let was = unsafe { vka_fp_host(null()) };
     let r = f();
-    #[cfg(target_arch = "aarch64")]
-    // SAFETY: the value the game's thread had; written only where it changed, as a write is slow.
-    unsafe {
-        let is: u64;
-        std::arch::asm!("mrs {}, fpcr", out(reg) is);
-        if is != _was {
-            std::arch::asm!("msr fpcr, {}", in(reg) _was);
-        }
-    }
+    crate::fp_env::vka_fp_back(was);
     r
 }
 

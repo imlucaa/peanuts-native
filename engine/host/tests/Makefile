@@ -105,7 +105,6 @@ run: $(B)/t_motion $(B)/t_touch $(B)/t_gesture $(B)/t_vorbis $(B)/t_vorbis_divid
 	$(B)/t_android_skipwarn
 	$(B)/t_android_gmem
 	$(B)/t_android_fgbackend
-	$(B)/t_android_fpenv
 	$(B)/t_android_qsched
 	$(B)/t_android_memu
 	$(B)/t_android_memuahead
@@ -359,7 +358,7 @@ coverage:
 	@$(call cov_export,$(B)/cov)
 # t_android_texcontent joins the list below
 # The Android host's pure parts
-run: $(B)/t_android_shlib $(B)/t_android_imgmem $(B)/t_android_zshare $(B)/t_android_mapbudget $(B)/t_android_wbfollow $(B)/t_android_pace $(B)/t_android_skipwarn $(B)/t_android_gmem $(B)/t_android_fpenv $(B)/t_android_qsched $(B)/t_android_texown $(B)/t_android_texcontent $(B)/t_android_memu $(B)/t_android_auto $(B)/t_android_dgate $(B)/t_android_glattr   # PEANUTS: t_android_glattr
+run: $(B)/t_android_shlib $(B)/t_android_imgmem $(B)/t_android_zshare $(B)/t_android_mapbudget $(B)/t_android_wbfollow $(B)/t_android_pace $(B)/t_android_skipwarn $(B)/t_android_gmem $(B)/t_android_qsched $(B)/t_android_texown $(B)/t_android_texcontent $(B)/t_android_memu $(B)/t_android_auto $(B)/t_android_dgate $(B)/t_android_glattr   # PEANUTS: t_android_glattr
 # The Android Vulkan replay's shader library reader and binding walker (rt-pso) with the vendored zstd decoder, the older ABIs it plays (vka_abi_compat.h) and the write log's formats (rt-memory); DM_VK_SHLIB=<dmsh_vk.lib> adds the real library
 VKA = ../../gfx/vk_android
 $(B)/zstddeclib.o: ../../../third_party/zstd/zstddeclib.c | $(B)
@@ -541,8 +540,6 @@ $(B)/t_android_warmnote: t_android_warmnote.c ../../include/pn_vk_backend.h $(RT
 .PHONY: android-warmnote
 android-warmnote: $(B)/t_android_warmnote
 	$(B)/t_android_warmnote
-$(B)/t_android_fpenv: t_android_fpenv.c $(VKA)/vka_fpenv.h | $(B)
-	$(CLANG) -O1 -g -Wall -Werror -Wno-unused-function -fsanitize=address,undefined -I.. -o $@ t_android_fpenv.c
 # the EGL attribute lists of the Android GL layer (pn_gpu_hal.h; vka_gl.c)
 $(B)/t_android_glattr: t_android_glattr.c ../../include/pn_gpu_hal.h $(RT_LIB) | $(B)
 	$(CLANG) -O1 -g -Wall -Werror -Wno-unused-function -fsanitize=address,undefined -I.. -o $@ t_android_glattr.c $(call RT_LINK,gpu_hal)

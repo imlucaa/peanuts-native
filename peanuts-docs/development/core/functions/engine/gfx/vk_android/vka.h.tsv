@@ -1,3 +1,4 @@
 kind	name	function	commit	fate	where	test	why
 function	vka_env_opt_c			gone			dead: no switch is read through VKA_ENV_OPT any more, rt-config reads the options of a value (crates/rt-config/src/parse.rs).
 function	vka_opt_find			gone			dead: no switch is read through VKA_ENV_OPT any more, rt-config reads the options of a value (crates/rt-config/src/parse.rs).
+function	vka_fp_back			moved	crates/rt-vk-backend/src/fp_env.rs::vka_fp_back	crates/rt-vk-backend/src/fp_env.rs::a_compile_runs_with_the_hosts_and_the_games_comes_back	

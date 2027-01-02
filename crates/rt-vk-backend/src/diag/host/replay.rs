@@ -152,7 +152,10 @@ unsafe extern "C" {
     pub fn plat_sha256_final(out: *mut [u8; 32], state: *mut [u64; 16]);
 }
 
-/// `VKA_PCACHE_GEN` (`vka_fpenv.h`): the generation in a pipeline cache's name.
+/// The pipeline cache's generation, in its file name: a change in how pipelines are compiled that the cache's header (vendor,
+/// device, the driver's `pipelineCacheUUID`) cannot show takes a new one, so the files of the old one are not read again.
+/// "-fp0" (2026-11-08): compiled with the host's FPCR ([`crate::fp_env`]); the files before it (no generation) held pipelines
+/// compiled with the game's flush-to-zero FPCR.
 pub const PCACHE_GENERATION: &str = "-fp0";
 
 /// Whether the GPU sees all of this memory in one placed segment.

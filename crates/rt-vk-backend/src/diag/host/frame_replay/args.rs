@@ -186,7 +186,7 @@ pub(super) fn own_pipeline_cache(head: &[u8]) {
     };
     let live = OsStr::from_bytes(live);
     let shown = live.to_string_lossy();
-    // (a live cache of the generation before, compiled with the game's FPCR (vka_fpenv.h), seeds nothing)
+    // (a live cache of the generation before, compiled with the game's FPCR (fp_env.rs), seeds nothing)
     if !shown.contains(&format!("{PCACHE_GENERATION}.bin")) {
         println!(
             "pipeline cache not seeded: the live run's {shown} is not of this generation ({PCACHE_GENERATION})"

@@ -69,7 +69,7 @@ pub struct PnVkbCacheHost {
     pub device_id: u32,
     pub uuid: [u8; 16],
     /// `DM_VK_PCACHE`, the folder of the default file, the custom driver's name (null: the system's) and the file's
-    /// generation (`VKA_PCACHE_GEN`); null or empty when unset.
+    /// generation (`PCACHE_GENERATION`); null or empty when unset.
     pub file: *const c_char,
     pub folder: *const c_char,
     pub driver: *const c_char,
@@ -191,7 +191,7 @@ fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
     m.lock().unwrap_or_else(PoisonError::into_inner)
 }
 
-/// `vka_pcache_name`
+/// The default file: `vk_pipelines[-<driver>]<generation>.bin`; no generation = the name before there were any.
 fn name(folder: &str, driver: Option<&str>, generation: &str) -> String {
     let dash = if driver.is_some() { "-" } else { "" };
     let driver = driver.unwrap_or_default();
@@ -983,6 +983,21 @@ pub fn wait_saver_idle_for_test() -> u64 {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_generation_goes_last_in_a_files_name() {
+        let fp0 = "-fp0";
+        assert_eq!(name("/t", None, fp0), "/t/vk_pipelines-fp0.bin");
+        assert_eq!(
+            name("/t", Some("Turnip_v32"), fp0),
+            "/t/vk_pipelines-Turnip_v32-fp0.bin"
+        );
+        assert_eq!(name("/t", None, ""), "/t/vk_pipelines.bin");
+        assert_eq!(
+            name("/t", Some("Turnip_v32"), ""),
+            "/t/vk_pipelines-Turnip_v32.bin"
+        );
+    }
 
     #[test]
     fn tight_memory_spaces_the_saves_and_never_stops_them() {

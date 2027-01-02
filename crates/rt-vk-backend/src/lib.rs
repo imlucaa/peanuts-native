@@ -30,6 +30,7 @@ pub mod enc_binds;
 pub mod enc_worker;
 pub mod exec;
 pub mod facts;
+pub mod fp_env;
 pub mod framegen;
 pub mod guest_commands;
 pub mod guest_imports;

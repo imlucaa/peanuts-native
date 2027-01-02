@@ -11,7 +11,8 @@
 
 #[cfg(all(target_os = "android", target_arch = "aarch64"))]
 mod imp {
-    use core::arch::{asm, global_asm};
+    use crate::fp_env::{vka_fp_back, vka_fp_enter};
+    use core::arch::global_asm;
     use core::cell::{Cell, RefCell};
     use core::ffi::{CStr, c_char, c_int, c_ulong, c_void};
     use core::ptr::{null, null_mut};
@@ -144,50 +145,19 @@ mod imp {
         }};
     }
 
-    // ---------- Floating-point environment (matches vka_fpenv.h) ----------
-    #[inline]
-    fn fpcr_get() -> u64 {
-        let v: u64;
-        // SAFETY: reading FPCR has no memory side effects.
-        unsafe { asm!("mrs {v}, fpcr", v = out(reg) v, options(nomem, nostack, preserves_flags)) };
-        v
-    }
-
-    #[inline]
-    fn fpcr_set(v: u64) {
-        // SAFETY: writing FPCR updates only this thread's floating-point control register.
-        unsafe { asm!("msr fpcr, {v}", v = in(reg) v, options(nomem, nostack, preserves_flags)) };
-    }
-
-    #[inline]
-    fn fp_enter() -> u64 {
-        // SAFETY: plain config flag query.
-        let guest = unsafe { vka_fp_guest() } != 0;
-        let was = fpcr_get();
-        if !guest && was != 0 {
-            fpcr_set(0);
-        }
-        was
-    }
-
-    #[inline]
-    fn fp_leave(was: u64) {
-        if fpcr_get() != was {
-            fpcr_set(was);
-        }
-    }
-
+    /// The host's FPCR ([`crate::fp_env`]) until it is dropped.
     struct FpGuard(u64);
     impl FpGuard {
         #[inline]
         fn enter() -> Self {
-            Self(fp_enter())
+            // SAFETY: plain config flag query.
+            Self(vka_fp_enter(unsafe { vka_fp_guest() }))
         }
     }
     impl Drop for FpGuard {
         #[inline]
         fn drop(&mut self) {
-            fp_leave(self.0);
+            vka_fp_back(self.0);
         }
     }
 

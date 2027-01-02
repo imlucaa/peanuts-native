@@ -114,7 +114,7 @@ static int has_ext(const VkExtensionProperties *e, uint32_t n, const char *name)
 static void *completion_main(void *arg);
 static void tl_host_init(void);   // "Host-signalled timelines" below
 static VkSemaphore g_cuts;   // the timeline the parts in front of a frame's tail signal (vka_submit_part)
-// ---------- The host's floating-point environment (vka_fpenv.h) ----------
+// ---------- The host's floating-point environment (rt-vk-backend fp_env.rs) ----------
 int vka_fp_guest(void) {
     static _Atomic int v = -1;
     int g = atomic_load_explicit(&v, memory_order_relaxed);
@@ -132,7 +132,7 @@ int vka_fp_guest(void) {
 uint64_t vka_fp_host(const char *who) {
     uint64_t was = vka_fp_enter(vka_fp_guest());
     static _Atomic int n;
-    if (who && was != VKA_HOST_FPCR && atomic_fetch_add(&n, 1) < 8)
+    if (who && was && atomic_fetch_add(&n, 1) < 8)
         VLOG("%s: started with the game's FPCR %#llx%s", who, (unsigned long long)was, vka_fp_guest() ? ", kept (DM_VK_GUEST_FPCR=1)" : ", the host's (0) set");
     return was;
 }

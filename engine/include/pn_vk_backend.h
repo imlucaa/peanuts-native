@@ -3875,7 +3875,7 @@ typedef struct PnVkbCacheHost {
     uint8_t uuid[16];
     /**
      * `DM_VK_PCACHE`, the folder of the default file, the custom driver's name (null: the system's) and the file's
-     * generation (`VKA_PCACHE_GEN`); null or empty when unset.
+     * generation (`PCACHE_GENERATION`); null or empty when unset.
      */
     const char *file;
     const char *folder;
@@ -8434,6 +8434,16 @@ size_t pn_vkb_writes_size(const void *w,
  * `n` `VkWriteDescriptorSet` at `w`, and [`pn_vkb_writes_size`] bytes at `to`, aligned to 8.
  */
 void pn_vkb_writes_copy(void *to, const void *w, uint32_t n);
+
+/**
+ * The host's FPCR on this thread unless `guest` (`DM_VK_GUEST_FPCR=1`); returns the FPCR the thread had, for [`vka_fp_back`].
+ */
+uint64_t vka_fp_enter(int guest);
+
+/**
+ * Puts back what [`vka_fp_enter`] returned; written only where it differs, as a write is slow.
+ */
+void vka_fp_back(uint64_t was);
 
 /**
  * Hands over the device and the path of the DLL before one of the LSFGs is loaded. Both are copied.

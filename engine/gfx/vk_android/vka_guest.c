@@ -23,7 +23,7 @@ static PFN_vkCreateGraphicsPipelines compile_pipelines __attribute__((used));  /
 // more stack than the entire fiber. All six Vulkan arguments are in x0-x5;
 // use the same guarded host stack as the Metal backend, without copying them.
 // Hades: every entry the guest gets for a call that can reach the driver's compiler, device creation or WSI runs on the big
-// host stack (dm_bigstack_enter carries x0-x7) with the host's FPCR (vka_fpenv.h, as vka_gl.c's HOOK): the driver's compiler and the threads it starts at
+// host stack (dm_bigstack_enter carries x0-x7) with the host's FPCR (rt-vk-backend fp_env.rs, as diag/host/gl.rs): the driver's compiler and the threads it starts at
 // device creation must not inherit the game's flush-to-zero FPCR. Hades creates ~1,900 pipelines a minute on game threads.
 #if defined(__aarch64__) && defined(__APPLE__)   // the desktop replay on macOS: the same entry in Mach-O assembly
 #define GUEST_BIGSTACK(fn) extern const char fn##_bs[];                                              \
@@ -39,7 +39,7 @@ static PFN_vkCreateGraphicsPipelines compile_pipelines __attribute__((used));  /
     __asm__(".hidden " #fn "_bs\n.set " #fn "_bs, " #fn "\n");
 #endif
 #define FP_IN uint64_t fp_ = vka_fp_enter(vka_fp_guest())
-#define FP_OUT vka_fp_leave(fp_)
+#define FP_OUT vka_fp_back(fp_)
 static VkResult fp_vkCreateGraphicsPipelines(VkDevice d, VkPipelineCache c, uint32_t n, const VkGraphicsPipelineCreateInfo *ci, const VkAllocationCallbacks *a, VkPipeline *out) __attribute__((used));
 static VkResult fp_vkCreateGraphicsPipelines(VkDevice d, VkPipelineCache c, uint32_t n, const VkGraphicsPipelineCreateInfo *ci, const VkAllocationCallbacks *a, VkPipeline *out) {
     FP_IN; VkResult r = compile_pipelines(d, c, n, ci, NULL, out); FP_OUT; return r;
