@@ -763,11 +763,35 @@ public final class PnkImporterJvmTest {
         String placedGameTsv = Files.readString(new File(apkGameDir, "game.tsv").toPath(), StandardCharsets.UTF_8);
         check(placedGameTsv.contains("modules\t"), "game.tsv without modules gets default modules row");
 
+        // Older apps see only patches.tsv. A signed tuning table joins it once per placement.
+        Path tuneObs = profDirC.toPath().resolve("tune_obs.tsv"), tune = profDirC.toPath().resolve("tune.tsv");
+        String gate = "obs\t00000000000000000000000000000000\t0x100\t0x127\td503201f\ttest\n";
+        File legacyPack = Files.createDirectory(workDir.resolve("legacy-tuning")).toFile();
+        String legacyIdentity = PnkStore.identity(pnkRoot, idA);
+        Files.writeString(tuneObs, gate);
+        boolean missingTune = false;
+        try { PnkStore.placeForPack(pnkRoot, packRepo, idA, false); } catch (IOException expected) { missingTune = true; }
+        check(missingTune, "observation without rules refused");
+        Files.writeString(tune, "rules\n");
+        PnkStore.recordBuilt(legacyPack, legacyIdentity);
+        check(PnkStore.changedSince(pnkRoot, idA, legacyPack), "rebuild a pack that ignored observations");
+        PnkStore.recordBuilt(legacyPack, PnkStore.identity(pnkRoot, idA));
+        check(!PnkStore.changedSince(pnkRoot, idA, legacyPack), "rebuild only once");
+        PnkStore.placeForPack(pnkRoot, packRepo, idA, false);
+        PnkStore.placeForPack(pnkRoot, packRepo, idA, false);
+        check(("apk_patch\n\n" + gate).equals(Files.readString(apkGameDir.toPath().resolve("patches.tsv"))), "one observation");
+        check("rules\n".equals(Files.readString(apkGameDir.toPath().resolve("tune.tsv"))), "rules staged");
+        Files.delete(tuneObs);
+        Files.delete(tune);
+
         // Every placing starts from the base: a table the kit no longer has is gone from the game's folder too
         Files.delete(new File(shadersDirC, "shader_pairs.tsv").toPath());
         PnkStore.placeForPack(pnkRoot, packRepo, idA, false);
         check(!new File(apkGameDir, "shader_pairs.tsv").exists(), "a table the kit dropped is dropped");
         check("s0\n".equals(Files.readString(new File(apkGameDir, "shader_map.tsv").toPath(), StandardCharsets.UTF_8)), "placed again from the base");
+
+        check("apk_patch\n".equals(Files.readString(apkGameDir.toPath().resolve("patches.tsv"))), "old observation removed");
+        check(!new File(apkGameDir, "tune.tsv").exists(), "old tuning removed");
 
         // Two shader sets: refused, the folder as it was
         File secondSet = new File(kdC, "shaders/other");
@@ -803,6 +827,12 @@ public final class PnkImporterJvmTest {
         Files.writeString(kitPatchesB.toPath(), "apk_b\n", StandardCharsets.UTF_8);
         PnkStore.placeForPack(pnkRoot, packRepo, idB, true);
         check("apk_b\n".equals(Files.readString(new File(existingB, "patches.tsv").toPath(), StandardCharsets.UTF_8)), "the app's own patches.tsv byte for byte passes");
+        Path unsignedObs = kitPatchesB.toPath().resolveSibling("tune_obs.tsv");
+        Files.writeString(unsignedObs, gate);
+        refused = false;
+        try { PnkStore.placeForPack(pnkRoot, packRepo, idB, false); } catch (IOException expected) { refused = expected.getMessage().contains("signed kit"); }
+        check(refused, "unsigned tuning observations refused");
+        Files.delete(unsignedObs);
         Files.delete(kitPatchesB.toPath());
         File stray = new File(kdB, "shaders/base/patches.tsv");
         Files.createDirectories(stray.getParentFile().toPath());

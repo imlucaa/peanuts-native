@@ -1448,6 +1448,17 @@ def contract_rows(out, mods, shaders):
     return rows + ([('chain', vk_chain())] if shaders else [])
 
 
+def place_tuning(profile, out):
+    """Keep tuning data beside the rewritten pack and remove stale rules on rebuild."""
+    src, dest = profile / 'tune.tsv', out / 'tune.tsv'
+    if src.is_file():
+        tmp = out / 'tune.tsv.partial'
+        shutil.copyfile(src, tmp)
+        os.replace(tmp, dest)
+    else:
+        dest.unlink(missing_ok=True)
+
+
 def place_cheats(g, out):
     """The profile's cheat files (game.tsv cheats rows, game.Game.cheats: Atmosphère-format, named <build>.txt) into <out>/cheats/, from where the launcher copies them into
     its own cheats folder for the game when Game settings › Cheats is on (Cheats.java). Not in the rewrite key: they change no code, only what the host writes while the game
@@ -1618,6 +1629,7 @@ def main():
             coll = collected_nros(folder.parent / f'{app:016X}-work')   # the collected NROs the keys were made from, when this machine collected them
             upgrade_keys(srcs | {n: coll / f'{n}.nro' for n in pack_nros(out) if coll and (coll / f'{n}.nro').is_file()} | mod_nros(a.mod_nro)[0], out, g, xmod_files)   # | the mods' NROs   # xmod_files. Before the copy below replaces the game.tsv an earlier key was made with (a rewrite run did it in rewrite)
         shutil.copyfile(g.dir / 'game.tsv', out / 'game.tsv')
+        place_tuning(g.dir, out)
         place_cheats(g, out)
         # pass DLC RomFS directories for program 0 as well as program n > 0 (e.g. Snowdrop DLC .sdfdata shader slices)
         guest_vk = verified_guest_bank(g, out, ids.get('main'))  # verify before omitting the NVN translation.

@@ -15,6 +15,7 @@ import java.nio.charset.StandardCharsets;
 import java.nio.file.AtomicMoveNotSupportedException;
 import java.nio.file.Files;
 import java.nio.file.StandardCopyOption;
+import java.nio.file.StandardOpenOption;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.Collections;
@@ -307,14 +308,16 @@ public final class PnkStore {
     public static final String BUILT_WITH = "pnk.tsv";
 
     /**
-     * Which .pnk kit a build of the game uses now: "<kit id> <version> <content SHA-256>", or "none". A pack built with another (recordBuilt, builtWith)
+     * Which .pnk kit a build of the game uses now: "<kit id> <version> <content SHA-256>[+obs1]", or "none". A pack built with another (recordBuilt, builtWith)
      * needs a build: a kit installed, updated or removed changes what the build places (Kits.fix, Ondevice)
      */
     public static String identity(File pnkRoot, String titleId) {
         InstalledKit meta = installedMeta(pnkRoot, titleId);
         if (meta == null) return "none";
         String digest = meta.contentSha256;
-        return meta.id + " " + meta.version + " " + (digest == null ? "unknown" : digest);
+        // Older packers ignored tune_obs.tsv. Invalidate only those packs, including pending builds.
+        String placement = new File(kitDir(pnkRoot, titleId), "profile/tune_obs.tsv").isFile() ? "+obs1" : "";
+        return meta.id + " " + meta.version + " " + (digest == null ? "unknown" : digest) + placement;
     }
 
     /** The kit a pack was built with ("none": no kit, also a pack from before this record) */
@@ -963,6 +966,7 @@ public final class PnkStore {
             }
             copyNamed(kit, new File(kit, "seeds"), tmp, SEEDS);
             copyModule(kit, new File(kit, "profile"), tmp, true);
+            placeTuning(kit, tmp, meta.tierLevel);
             if (meta.tierLevel < 2) copyCheats(kit, tmp);
 
             if (dest.exists()) {
@@ -2071,6 +2075,26 @@ public final class PnkStore {
                 Files.copy(child.toPath(), target.toPath(), StandardCopyOption.REPLACE_EXISTING);
             }
         }
+    }
+
+    // Old hosts reject gate 39 even with tuning disabled. Only this host adds the signed
+    // observation rows to the staged patch table, which both rewriters already check.
+    private static void placeTuning(File kit, File tmp, int tier) throws IOException {
+        File obs = new File(kit, "profile/tune_obs.tsv");
+        File tune = new File(kit, "profile/tune.tsv");
+        if (!obs.exists() && !tune.exists()) return;
+        if (tier >= 2) throw new IOException("Only a signed kit may supply tuning tables");
+        if (!obs.exists()) return;
+        if (!isReadableInside(kit, obs) || !isReadableInside(kit, tune))
+            throw new IOException("Tuning observations require a readable tune_obs.tsv and tune.tsv");
+        File patches = new File(tmp, "patches.tsv");
+        StringBuilder rows = new StringBuilder(patches.isFile() ? "\n" : "format\t1\n");
+        for (String row : Files.readAllLines(obs.toPath(), StandardCharsets.UTF_8)) {
+            if (!row.startsWith("obs\t")) throw new IOException("Expected an obs row in tune_obs.tsv");
+            rows.append(row).append('\n');
+        }
+        Files.write(patches.toPath(), rows.toString().getBytes(StandardCharsets.UTF_8),
+                StandardOpenOption.CREATE, StandardOpenOption.APPEND);
     }
 
     /**
