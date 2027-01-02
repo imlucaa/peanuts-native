@@ -203,28 +203,25 @@ unsafe extern "C" fn pn_profile_load_v2(
                 Ok(d) => d,
                 Err(msg) => return crate::profile_v2::c_err(msg).as_ptr(),
             };
-            if let Some(ref base) = data.base_v1 {
-                if base.len() != size_of::<Profile>() {
-                    return c"profile v2: BASE_PROFILE_V1 size mismatch".as_ptr();
+            let Some(ref base) = data.base_v1 else {
+                return c"profile v2: missing BASE_PROFILE_V1 section".as_ptr();
+            };
+            if base.len() != size_of::<Profile>() {
+                return c"profile v2: BASE_PROFILE_V1 size mismatch".as_ptr();
+            }
+            let mut staged: std::mem::MaybeUninit<Profile> = std::mem::MaybeUninit::uninit();
+            unsafe {
+                ptr::copy_nonoverlapping(base.as_ptr(), staged.as_mut_ptr().cast(), base.len());
+                let candidate = staged.assume_init();
+                if let Err(err) = validate(&candidate) {
+                    return err.as_ptr();
                 }
-                let mut staged: std::mem::MaybeUninit<Profile> = std::mem::MaybeUninit::uninit();
-                unsafe {
-                    ptr::copy_nonoverlapping(
-                        base.as_ptr(),
-                        staged.as_mut_ptr().cast(),
-                        base.len(),
-                    );
-                    let candidate = staged.assume_init();
-                    if let Err(err) = validate(&candidate) {
-                        return err.as_ptr();
-                    }
-                    *dst = candidate;
-                    let p = &*dst;
-                    let mut rows = DRS_ROWS.lock().unwrap_or_else(|e| e.into_inner());
-                    rows.clear();
-                    for row in &p.drs_ctl[..p.ndrs_ctl as usize] {
-                        rows.push((row.build, row.params));
-                    }
+                *dst = candidate;
+                let p = &*dst;
+                let mut rows = DRS_ROWS.lock().unwrap_or_else(|e| e.into_inner());
+                rows.clear();
+                for row in &p.drs_ctl[..p.ndrs_ctl as usize] {
+                    rows.push((row.build, row.params));
                 }
             }
             unsafe {

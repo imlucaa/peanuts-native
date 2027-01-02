@@ -337,7 +337,7 @@ public final class Prefs {
     }
     static java.util.Map<String, String> facts(Context c, String driverChoice) { return Readiness.facts(of(c).getString("vk_facts@" + driverChoice, "")); }
     // facts() with the driver's driverInfo (driver.info) when a check kept it, what KnownDrivers.find reads
-    static java.util.Map<String, String> driverFacts(Context c, String driverChoice) {
+    public static java.util.Map<String, String> driverFacts(Context c, String driverChoice) {
         java.util.Map<String, String> f = facts(c, driverChoice);
         String info = of(c).getString("vk_info@" + driverChoice, "");
         if (!info.isEmpty()) f.put("driver.info", info);
@@ -383,7 +383,7 @@ public final class Prefs {
     }
 
     /** The driver choice a game starts with (GpuDriver.selected's): Recommend.SYSTEM or a folder name */
-    static String driverChoice(Context c, String titleId) {
+    public static String driverChoice(Context c, String titleId) {
         GpuDriver.Info i = GpuDriver.selected(c, titleId);
         return i == null ? Recommend.SYSTEM : i.dir.getName();
     }

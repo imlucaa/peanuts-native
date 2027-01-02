@@ -629,7 +629,11 @@ public final class KitControlsBackend {
                         case 'u':
                             if (pos + 4 <= src.length()) {
                                 String hex = src.substring(pos, pos + 4);
-                                sb.append((char) Integer.parseInt(hex, 16));
+                                try {
+                                    sb.append((char) Integer.parseInt(hex, 16));
+                                } catch (NumberFormatException ignored) {
+                                    sb.append('\uFFFD');
+                                }
                                 pos += 4;
                             }
                             break;
