@@ -1095,7 +1095,6 @@ static int rp_begin(const p_set_rt *rt, int has_rt, const p_scissor *sc, int has
         if (dp && bn < sizeof b) bn += (size_t)snprintf(b + bn, sizeof b - bn, " depth serial %llu VkFormat %d %s %g", rt->depth ? (unsigned long long)rt->depth->serial : 0ull, R.df,
                                                       dp->loadOp == VK_ATTACHMENT_LOAD_OP_CLEAR ? "CLEAR" : "LOAD", dp->clearValue.depthStencil.depth);
         if (sp && bn < sizeof b) snprintf(b + bn, sizeof b - bn, " stencil %s %u", sp->loadOp == VK_ATTACHMENT_LOAD_OP_CLEAR ? "CLEAR" : "LOAD", sp->clearValue.depthStencil.stencil);
-        uint64_t vka_frame(void);
         VLOG("rt log pass %llu begin: frame %llu %ux%ux%u, %d late clears:%s", (unsigned long long)vka_n_rp + 1, (unsigned long long)vka_frame(), w, h, layers, nlate, b);
     }
     g_zlog_pass = 0;
@@ -1637,7 +1636,6 @@ static int tbuf_static(uint64_t addr, uint64_t n) {   // 1 = view it in place
     int place = pn_tex_tbuf_static_step(e, g_tbs_sub, wrote, gpu, &protect);
     if (protect) tbs_protect(e);
     if (e->state != was) {
-        uint64_t vka_frame(void);
         if (e->state == PnTbufState_Static) g_tbs_static++;
         else if (was == PnTbufState_Static) g_tbs_back++;
         else g_tbs_dyn++;
