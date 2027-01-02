@@ -145,15 +145,19 @@ fn a_thread_hanging_in_a_compile_is_given_up_and_its_program_left_out() {
 
 #[test]
 fn the_threads_are_capped_by_memory_unless_set() {
-    assert_eq!(pn_prep_threads(4, false, 2048, 8), 1);
-    assert_eq!(pn_prep_threads(4, false, 4095, 8), 1);
-    assert_eq!(pn_prep_threads(4, false, 4096, 8), 2);
-    assert_eq!(pn_prep_threads(4, false, 8191, 8), 2);
-    assert_eq!(pn_prep_threads(4, false, 8192, 8), 3);
-    assert_eq!(pn_prep_threads(4, false, 6000, 8), 2);
-    assert_eq!(pn_prep_threads(4, false, 12000, 8), 3);
-    assert_eq!(pn_prep_threads(4, false, 0, 8), 3, "memory unknown");
+    assert_eq!(pn_prep_threads(6, false, 2048, 8), 1);
+    assert_eq!(pn_prep_threads(6, false, 4095, 8), 1);
+    assert_eq!(pn_prep_threads(6, false, 4096, 8), 2);
+    assert_eq!(pn_prep_threads(6, false, 6000, 8), 2);
+    assert_eq!(pn_prep_threads(6, false, 6144, 8), 3);
+    assert_eq!(pn_prep_threads(6, false, 8191, 8), 3);
+    assert_eq!(pn_prep_threads(6, false, 8192, 8), 4);
+    assert_eq!(pn_prep_threads(6, false, 10239, 8), 4);
+    assert_eq!(pn_prep_threads(6, false, 10240, 8), 6);
+    assert_eq!(pn_prep_threads(6, false, 12000, 8), 6);
+    assert_eq!(pn_prep_threads(6, false, 0, 8), 3, "memory unknown");
     assert_eq!(pn_prep_threads(1, false, 12000, 8), 1);
+    assert_eq!(pn_prep_threads(6, false, 12000, 4), 4, "bounded by max");
     assert_eq!(pn_prep_threads(6, true, 2048, 8), 6, "set: not capped");
     assert_eq!(pn_prep_threads(12, true, 2048, 8), 8);
     assert_eq!(pn_prep_threads(0, true, 2048, 8), 1);

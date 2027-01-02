@@ -390,7 +390,7 @@ pub struct PnPsoConfig {
     pub pso_parts_keep_mb: u32,
     /// `DM_VK_PSO_PREP_MIN_AVAIL_MB`: stop preparing under this MemAvailable MiB (default `1024`).
     pub pso_prep_min_avail_mb: u32,
-    /// `DM_VK_PSO_PREP_THREADS`: preparing worker count (`1..=8`, default `4`).
+    /// `DM_VK_PSO_PREP_THREADS`: preparing worker count (`1..=8`, default `6`).
     pub pso_prep_threads: i32,
     /// `DM_VK_CS_LANE`: compute async lane threads (`<= 2`, default `2`, `0` = disabled).
     pub cs_lane: i32,
@@ -443,7 +443,7 @@ impl Default for PnPsoConfig {
             pso_prep_depth0: -1,
             pso_parts_keep_mb: 640,
             pso_prep_min_avail_mb: 1024,
-            pso_prep_threads: 4,
+            pso_prep_threads: 6,
             cs_lane: 2,
             cs_lane_mem_mb: 1024,
             pcache_disabled: false,

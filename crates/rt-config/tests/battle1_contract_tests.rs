@@ -528,7 +528,7 @@ fn startup_config_defaults_match_c_fallbacks_and_sentinels() {
     assert_eq!(cfg.pso.pso_prep_depth0, -1);
     assert_eq!(cfg.pso.pso_parts_keep_mb, 640);
     assert_eq!(cfg.pso.pso_prep_min_avail_mb, 1024);
-    assert_eq!(cfg.pso.pso_prep_threads, 4);
+    assert_eq!(cfg.pso.pso_prep_threads, 6);
     assert_eq!(cfg.pso.cs_lane, 2);
     assert_eq!(cfg.pso.cs_lane_mem_mb, 1024);
     assert!(!cfg.pso.pcache_disabled);

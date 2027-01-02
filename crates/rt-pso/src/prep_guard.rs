@@ -312,7 +312,8 @@ pub fn pn_prep_gone_any() -> bool {
 }
 
 /// The preparing step's threads: `configured` (`DM_VK_PSO_PREP_THREADS`), capped by the phone's available memory when
-/// the switch was not set (`explicit`): 1 under 4 GB, 2 under 8 GB, else 3; then 1 to `max`.
+/// the switch was not set (`explicit`): 1 under 4 GB, 2 under 6 GB, 3 under 8 GB, 4 under 10 GB, 6 from 10 GB on
+/// (3 when memory is unknown); then 1 to `max`.
 pub fn pn_prep_threads(
     configured: c_int,
     explicit: bool,
@@ -322,9 +323,12 @@ pub fn pn_prep_threads(
     let mut n = configured;
     if !explicit {
         let cap = match avail_mb {
+            0 => 3,
             1..4096 => 1,
-            4096..8192 => 2,
-            _ => 3,
+            4096..6144 => 2,
+            6144..8192 => 3,
+            8192..10240 => 4,
+            _ => 6,
         };
         n = n.min(cap);
     }
@@ -354,10 +358,14 @@ pub const PN_PREP_ACT_STOP: u32 = 1 << 5;
 const PN_PREP_HYST_MB: u64 = 256;
 const PN_PREP_PURGE_EVERY: u32 = 128;
 const PN_PREP_RECYCLE_DEFAULT: u32 = 512;
+const PN_PREP_RECYCLE_HIGH_RAM: u32 = 1024;
 const PN_PREP_RECYCLE_PANVK: u32 = 256;
 const PN_PREP_SHARD_MAX_PROGS: u32 = 512;
+const PN_PREP_SHARD_MAX_PROGS_HIGH_RAM: u32 = 1024;
 const PN_PREP_SHARD_MAX_BYTES: u64 = 64 * 1024 * 1024;
 const PN_PREP_DEFAULT_MAX_RSS_DELTA_MB: u64 = 2560;
+const PN_PREP_HIGH_MAX_RSS_DELTA_MB: u64 = 3072;
+const PN_PREP_ULTRA_MAX_RSS_DELTA_MB: u64 = 4096;
 const PN_PREP_SKIPPED_FLOOR_MB: u64 = 2560;
 /// Cap on the automatic 25% `total_ram_mb` stop floor so large-RAM devices keep preparing shaders.
 pub(crate) const PN_PREP_MAX_AUTO_FLOOR_MB: u64 = 1536;
@@ -396,8 +404,16 @@ pub struct PnPrepBudgetDecision {
 /// Computes thread target and maintenance actions for the preparing step under current memory usage.
 pub fn prep_budget_step(input: &PnPrepBudgetInput) -> PnPrepBudgetDecision {
     let rss_delta = input.rss_anon_mb.saturating_sub(input.baseline_rss_mb);
+    let high_ram = input.total_ram_mb >= 12288;
+    let rss_cap = if high_ram {
+        PN_PREP_ULTRA_MAX_RSS_DELTA_MB
+    } else if input.total_ram_mb >= 10240 {
+        PN_PREP_HIGH_MAX_RSS_DELTA_MB
+    } else {
+        PN_PREP_DEFAULT_MAX_RSS_DELTA_MB
+    };
     let max_rss_delta_mb = if input.total_ram_mb > 0 {
-        (input.total_ram_mb / 3).clamp(1, PN_PREP_DEFAULT_MAX_RSS_DELTA_MB)
+        (input.total_ram_mb / 3).clamp(1, rss_cap)
     } else {
         PN_PREP_DEFAULT_MAX_RSS_DELTA_MB
     };
@@ -412,8 +428,15 @@ pub fn prep_budget_step(input: &PnPrepBudgetInput) -> PnPrepBudgetDecision {
 
     let recycle_every = if input.is_panvk != 0 {
         PN_PREP_RECYCLE_PANVK
+    } else if high_ram {
+        PN_PREP_RECYCLE_HIGH_RAM
     } else {
         PN_PREP_RECYCLE_DEFAULT
+    };
+    let shard_max_progs = if high_ram {
+        PN_PREP_SHARD_MAX_PROGS_HIGH_RAM
+    } else {
+        PN_PREP_SHARD_MAX_PROGS
     };
 
     let cfg_cap = if input.configured_threads > 0 {
@@ -424,6 +447,7 @@ pub fn prep_budget_step(input: &PnPrepBudgetInput) -> PnPrepBudgetDecision {
 
     let hard_avail_low = input.avail_mb > 0 && input.avail_mb < stop_floor_mb;
     let soft_rss_limit = (max_rss_delta_mb * 3) / 4;
+    let mid_rss_limit = max_rss_delta_mb / 2;
     let rss_hard = input.rss_anon_mb > 0 && rss_delta >= max_rss_delta_mb;
     let rss_soft = input.rss_anon_mb > 0 && rss_delta >= soft_rss_limit;
 
@@ -440,28 +464,51 @@ pub fn prep_budget_step(input: &PnPrepBudgetInput) -> PnPrepBudgetDecision {
         };
         base.min(cfg_cap)
     } else {
-        let raw_cap = if (input.avail_mb > 0 && input.avail_mb < 4096) || rss_delta >= 1800 {
+        let avail_cap = match input.avail_mb {
+            0 => 3,
+            1..4096 => 1,
+            4096..6144 => 2,
+            6144..8192 => 3,
+            8192..10240 => 4,
+            _ => 6,
+        };
+        let rss_cap_threads = if input.rss_anon_mb > 0 && rss_delta >= soft_rss_limit {
             1
-        } else if (input.avail_mb > 0 && input.avail_mb < 6144) || rss_delta >= 1200 {
+        } else if input.rss_anon_mb > 0 && rss_delta >= mid_rss_limit {
             2
         } else {
-            3
+            6
         };
+        let raw_cap = avail_cap.min(rss_cap_threads);
         let mut cap = raw_cap;
         if input.current_target_threads > 0 && !hard_avail_low && !rss_hard {
             let cur = input.current_target_threads;
             if cur <= 1 && cap > 1 {
                 let avail_ok = input.avail_mb == 0 || input.avail_mb >= 4096 + PN_PREP_HYST_MB;
-                let rss_ok = rss_delta < 1800 - PN_PREP_HYST_MB;
+                let rss_ok = rss_delta < soft_rss_limit.saturating_sub(PN_PREP_HYST_MB);
                 if !(avail_ok && rss_ok) {
                     cap = 1;
                 }
             }
             if cur <= 2 && cap > 2 {
                 let avail_ok = input.avail_mb == 0 || input.avail_mb >= 6144 + PN_PREP_HYST_MB;
-                let rss_ok = rss_delta < 1200 - PN_PREP_HYST_MB;
+                let rss_ok = rss_delta < mid_rss_limit.saturating_sub(PN_PREP_HYST_MB);
                 if !(avail_ok && rss_ok) {
                     cap = 2;
+                }
+            }
+            if cur <= 3 && cap > 3 {
+                let avail_ok = input.avail_mb == 0 || input.avail_mb >= 8192 + PN_PREP_HYST_MB;
+                let rss_ok = rss_delta < mid_rss_limit.saturating_sub(PN_PREP_HYST_MB);
+                if !(avail_ok && rss_ok) {
+                    cap = 3;
+                }
+            }
+            if cur <= 4 && cap > 4 {
+                let avail_ok = input.avail_mb == 0 || input.avail_mb >= 10240 + PN_PREP_HYST_MB;
+                let rss_ok = rss_delta < mid_rss_limit.saturating_sub(PN_PREP_HYST_MB);
+                if !(avail_ok && rss_ok) {
+                    cap = 4;
                 }
             }
         }
@@ -493,8 +540,7 @@ pub fn prep_budget_step(input: &PnPrepBudgetInput) -> PnPrepBudgetDecision {
     if input.done_since_recycle >= recycle_every {
         actions |= PN_PREP_ACT_RECYCLE_WORKER;
     }
-    if input.done_in_shard >= PN_PREP_SHARD_MAX_PROGS || input.shard_bytes >= PN_PREP_SHARD_MAX_BYTES
-    {
+    if input.done_in_shard >= shard_max_progs || input.shard_bytes >= PN_PREP_SHARD_MAX_BYTES {
         actions |= PN_PREP_ACT_FLUSH_SHARD;
     }
 
@@ -535,35 +581,34 @@ mod tests {
     #[test]
     fn budget_hysteresis_prevents_flapping() {
         let base = PnPrepBudgetInput {
-            avail_mb: 8192,
+            avail_mb: 12000,
             total_ram_mb: 12288,
             baseline_rss_mb: 1000,
-            configured_threads: 3,
+            configured_threads: 6,
             ..Default::default()
         };
-        // Oscillating around 1200 MiB while currently at 2 threads stays at 2 until below 944.
+        // On 12 GB: max=4096, mid=2048 (hyst < 1792), soft=3072 (hyst < 2816).
         let stay2 = prep_budget_step(&PnPrepBudgetInput {
-            rss_anon_mb: 2150,
+            rss_anon_mb: 2900,
             current_target_threads: 2,
             ..base
         });
         assert_eq!(stay2.target_threads, 2);
-        let up3 = prep_budget_step(&PnPrepBudgetInput {
-            rss_anon_mb: 1943,
+        let up6 = prep_budget_step(&PnPrepBudgetInput {
+            rss_anon_mb: 2791,
             current_target_threads: 2,
             ..base
         });
-        assert_eq!(up3.target_threads, 3);
+        assert_eq!(up6.target_threads, 6);
 
-        // Oscillating around 1800 MiB while currently at 1 thread stays at 1 until below 1544.
         let stay1 = prep_budget_step(&PnPrepBudgetInput {
-            rss_anon_mb: 2750,
+            rss_anon_mb: 3900,
             current_target_threads: 1,
             ..base
         });
         assert_eq!(stay1.target_threads, 1);
         let up2 = prep_budget_step(&PnPrepBudgetInput {
-            rss_anon_mb: 2543,
+            rss_anon_mb: 3815,
             current_target_threads: 1,
             ..base
         });
@@ -636,7 +681,7 @@ mod tests {
         assert_eq!(ok.actions, PN_PREP_ACT_CONTINUE);
 
         let soft = prep_budget_step(&PnPrepBudgetInput {
-            rss_anon_mb: 500 + 1920,
+            rss_anon_mb: 500 + 3072,
             ..base
         });
         assert_eq!(soft.target_threads, 1);
@@ -646,7 +691,7 @@ mod tests {
         );
 
         let hard = prep_budget_step(&PnPrepBudgetInput {
-            rss_anon_mb: 500 + 2560,
+            rss_anon_mb: 500 + 4096,
             ..base
         });
         assert_eq!(hard.target_threads, 0);
@@ -662,15 +707,15 @@ mod tests {
 
     #[test]
     fn budget_shard_and_periodic_thresholds() {
-        let base = PnPrepBudgetInput {
-            avail_mb: 8192,
-            total_ram_mb: 12288,
+        let base_8gb = PnPrepBudgetInput {
+            avail_mb: 6144,
+            total_ram_mb: 8192,
             ..Default::default()
         };
         assert_ne!(
             prep_budget_step(&PnPrepBudgetInput {
                 done_since_purge: 128,
-                ..base
+                ..base_8gb
             })
             .actions
                 & PN_PREP_ACT_PURGE_HEAP,
@@ -679,7 +724,7 @@ mod tests {
         assert_ne!(
             prep_budget_step(&PnPrepBudgetInput {
                 done_since_recycle: 512,
-                ..base
+                ..base_8gb
             })
             .actions
                 & PN_PREP_ACT_RECYCLE_WORKER,
@@ -688,7 +733,7 @@ mod tests {
         assert_ne!(
             prep_budget_step(&PnPrepBudgetInput {
                 done_in_shard: 512,
-                ..base
+                ..base_8gb
             })
             .actions
                 & PN_PREP_ACT_FLUSH_SHARD,
@@ -697,12 +742,103 @@ mod tests {
         assert_ne!(
             prep_budget_step(&PnPrepBudgetInput {
                 shard_bytes: 64 * 1024 * 1024,
-                ..base
+                ..base_8gb
             })
             .actions
                 & PN_PREP_ACT_FLUSH_SHARD,
             0
         );
+
+        let base_16gb = PnPrepBudgetInput {
+            avail_mb: 12288,
+            total_ram_mb: 16384,
+            configured_threads: 6,
+            ..Default::default()
+        };
+        let d512 = prep_budget_step(&PnPrepBudgetInput {
+            done_since_recycle: 512,
+            done_in_shard: 512,
+            ..base_16gb
+        });
+        assert_eq!(d512.actions & PN_PREP_ACT_RECYCLE_WORKER, 0);
+        assert_eq!(d512.actions & PN_PREP_ACT_FLUSH_SHARD, 0);
+        let d1024 = prep_budget_step(&PnPrepBudgetInput {
+            done_since_recycle: 1024,
+            done_in_shard: 1024,
+            ..base_16gb
+        });
+        assert_ne!(d1024.actions & PN_PREP_ACT_RECYCLE_WORKER, 0);
+        assert_ne!(d1024.actions & PN_PREP_ACT_FLUSH_SHARD, 0);
+    }
+
+    #[test]
+    fn budget_scales_across_6gb_8gb_10gb_12gb_and_16gb_devices() {
+        let dev_6gb = prep_budget_step(&PnPrepBudgetInput {
+            avail_mb: 4500,
+            total_ram_mb: 6144,
+            rss_anon_mb: 1000,
+            baseline_rss_mb: 500,
+            configured_threads: 6,
+            ..Default::default()
+        });
+        assert_eq!(dev_6gb.max_rss_delta_mb, 2048);
+        assert_eq!(dev_6gb.target_threads, 2);
+
+        let dev_8gb = prep_budget_step(&PnPrepBudgetInput {
+            avail_mb: 6500,
+            total_ram_mb: 8192,
+            rss_anon_mb: 1500,
+            baseline_rss_mb: 500,
+            configured_threads: 6,
+            ..Default::default()
+        });
+        assert_eq!(dev_8gb.max_rss_delta_mb, 2560);
+        assert_eq!(dev_8gb.target_threads, 3);
+
+        let dev_10gb = prep_budget_step(&PnPrepBudgetInput {
+            avail_mb: 8500,
+            total_ram_mb: 10240,
+            rss_anon_mb: 1800,
+            baseline_rss_mb: 500,
+            configured_threads: 6,
+            ..Default::default()
+        });
+        assert_eq!(dev_10gb.max_rss_delta_mb, 3072);
+        assert_eq!(dev_10gb.target_threads, 4);
+
+        let dev_12gb = prep_budget_step(&PnPrepBudgetInput {
+            avail_mb: 10240,
+            total_ram_mb: 12288,
+            rss_anon_mb: 2400,
+            baseline_rss_mb: 500,
+            configured_threads: 6,
+            ..Default::default()
+        });
+        assert_eq!(dev_12gb.max_rss_delta_mb, 4096);
+        assert_eq!(dev_12gb.target_threads, 6);
+
+        let dev_16gb = prep_budget_step(&PnPrepBudgetInput {
+            avail_mb: 13000,
+            total_ram_mb: 16384,
+            rss_anon_mb: 2500,
+            baseline_rss_mb: 500,
+            configured_threads: 6,
+            ..Default::default()
+        });
+        assert_eq!(dev_16gb.max_rss_delta_mb, 4096);
+        assert_eq!(dev_16gb.target_threads, 6);
+        assert_eq!(dev_16gb.actions, PN_PREP_ACT_CONTINUE);
+
+        // Low-RAM OOM stop floor stays strictly enforced even on 16 GB devices.
+        let oom_16gb = prep_budget_step(&PnPrepBudgetInput {
+            avail_mb: 1400,
+            total_ram_mb: 16384,
+            configured_threads: 6,
+            ..Default::default()
+        });
+        assert_eq!(oom_16gb.stop_floor_mb, 1536);
+        assert_eq!(oom_16gb.target_threads, 0);
+        assert_ne!(oom_16gb.actions & PN_PREP_ACT_STOP, 0);
     }
 
     #[test]
