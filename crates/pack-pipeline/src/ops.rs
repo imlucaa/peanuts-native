@@ -2636,11 +2636,18 @@ mod tests {
             let path = dir.join(name);
             fs::write(&path, bytes).unwrap();
             let mut src = resolve_pack_source(path.to_str().unwrap()).unwrap();
-            (read_module_build_id(&mut src, "main"), read_module_bytes(&mut src, "main"))
+            (
+                read_module_build_id(&mut src, "main"),
+                read_module_bytes(&mut src, "main"),
+            )
         };
         for (name, nup) in [("raw.nup", &raw), ("zstd.nup", &packed)] {
             let (id, bytes) = read(name, nup);
-            assert_eq!(id.unwrap(), Some(hex::encode(&module[0x40..0x50])), "{name}");
+            assert_eq!(
+                id.unwrap(),
+                Some(hex::encode(&module[0x40..0x50])),
+                "{name}"
+            );
             assert_eq!(bytes.unwrap(), module, "{name}");
         }
         let err = read("wrong.nup", &wrong).1.unwrap_err();

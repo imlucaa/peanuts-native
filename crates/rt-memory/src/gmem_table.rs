@@ -141,9 +141,8 @@ pub unsafe extern "C" fn pn_mem_gmem_table(
     // SAFETY: the caller's contract; an entry is bytes, so any address is aligned for it.
     let table = unsafe { std::slice::from_raw_parts_mut(table.cast(), PN_MEM_GMEM_ENTRIES) };
     let chunks = lo.iter().zip(hi).zip(bda);
-    static PARTS: LazyLock<bool> = LazyLock::new(|| {
-        rt_config::rawload_base_mode() == 2 || rt_config::rawload_block_env()
-    });
+    static PARTS: LazyLock<bool> =
+        LazyLock::new(|| rt_config::rawload_base_mode() == 2 || rt_config::rawload_block_env());
     let chunks = chunks.map(|((&lo, &hi), &bda)| (lo, hi, bda));
     fill(table, sink, chunks, *PARTS);
 }
