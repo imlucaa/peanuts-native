@@ -170,10 +170,15 @@ mod sys {
     const O_TMPFILE: i32 = 0o20_000_000 | libc::O_DIRECTORY;
     const SEEK_DATA: i32 = 3;
     const SEEK_HOLE: i32 = 4;
+    #[cfg(any(target_os = "linux", target_os = "android"))]
     const MREMAP_MAYMOVE: i32 = 1;
+    #[cfg(any(target_os = "linux", target_os = "android"))]
     const MREMAP_FIXED: i32 = 2;
+    #[cfg(any(target_os = "linux", target_os = "android"))]
     const SYNC_FILE_RANGE_WAIT_BEFORE: u32 = 1;
+    #[cfg(any(target_os = "linux", target_os = "android"))]
     const SYNC_FILE_RANGE_WRITE: u32 = 2;
+    #[cfg(any(target_os = "linux", target_os = "android"))]
     const SYNC_FILE_RANGE_WAIT_AFTER: u32 = 4;
 
     #[cfg(any(target_os = "linux", target_os = "android"))]
