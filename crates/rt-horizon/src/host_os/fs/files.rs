@@ -283,18 +283,24 @@ pub unsafe extern "C" fn read(
     dm_thread_service_request();
     // SAFETY: the game's room for the count.
     let got = unsafe { &mut *got };
-    let handle = incoming(handle);
+    let raw_handle = handle;
+    let handle = incoming(raw_handle);
     if handle == 0 {
         *got = 0;
         return FAIL;
     }
     if !image::is_handle(handle) {
+        let Some(fd) = descriptor(raw_handle) else {
+            *got = 0;
+            log_bad_fd("read", raw_handle, "closed or invalid handle", None);
+            return FAIL;
+        };
         if save::of_file(handle).is_some() {
             dm_thread_save_request();
         }
-        let of = log_reads::Of::File(handle as u32);
+        let of = log_reads::Of::File(fd as u32);
         // SAFETY: the game's buffer.
-        return unsafe { read_descriptor(got, handle as c_int, 0, off, to, size, of) };
+        return unsafe { read_descriptor(got, fd, 0, off, to, size, of) };
     }
     let Some((reader, k)) = Reader::of(handle) else {
         *got = 0;
@@ -601,7 +607,8 @@ pub unsafe extern "C" fn size(size: *mut i64, handle: u64) -> u32 {
     dm_thread_service_request();
     // SAFETY: the game's room for a size.
     let size = unsafe { &mut *size };
-    let handle = incoming(handle);
+    let raw_handle = handle;
+    let handle = incoming(raw_handle);
     if handle == 0 {
         return FAIL;
     }
@@ -612,12 +619,21 @@ pub unsafe extern "C" fn size(size: *mut i64, handle: u64) -> u32 {
         *size = reader.view().entry(k).size as i64;
         return OK;
     }
+    let Some(fd) = descriptor(raw_handle) else {
+        log_bad_fd("size", raw_handle, "closed or invalid handle", None);
+        return FAIL;
+    };
     if save::of_file(handle).is_some() {
         dm_thread_save_request();
     }
-    match sys::fstat(handle as c_int) {
+    match sys::fstat(fd) {
         Ok(entry) => *size = entry.size,
-        Err(e) => return answer("fstat", b"fd", e),
+        Err(e) => {
+            if e == libc::EBADF {
+                log_bad_fd("fstat", raw_handle, "EBADF", Some(e));
+            }
+            return answer("fstat", b"fd", e);
+        }
     }
     OK
 }
@@ -675,17 +691,19 @@ pub extern "C" fn close(handle: u64) {
     if save::of_file(handle).is_some() {
         dm_thread_save_request();
     }
-    MODES[handle as usize & 0xffff].store(0, Relaxed);
+    MODES[fd as usize].store(0, Relaxed);
     save::set_file(handle, None);
     let _ = sys::close(fd);
 }
 
 pub extern "C" fn open_mode(handle: u64) -> c_int {
-    let handle = incoming(handle);
-    if image::is_handle(handle) {
+    if image::is_handle(incoming(handle)) {
         return READ;
     }
-    MODES[handle as usize & 0xffff].load(Relaxed).into()
+    let Some(fd) = descriptor(handle) else {
+        return 0;
+    };
+    MODES[fd as usize].load(Relaxed).into()
 }
 
 // ---------- The entries of a mount ----------
@@ -990,6 +1008,22 @@ mod tests {
         // which is a trap stub in `c-services` unit tests (`stand_ins.rs`).
         MODES[fd as usize].store(0, Relaxed);
         assert_eq!(descriptor(out(fd as u64)), None);
+        let _ = sys::close(fd);
+    }
+
+    #[test]
+    fn open_mode_rejects_null_closed_and_aliased_handles() {
+        let tmp = TempFile::new("open-mode");
+        let fd = tmp.open(libc::O_RDWR);
+        MODES[fd as usize].store((READ | WRITE_OR_APPEND) as u8, Relaxed);
+
+        assert_eq!(open_mode(out(0)), 0);
+        assert_eq!(open_mode(out(1 << 58)), 0);
+        assert_eq!(open_mode(out(DESCRIPTORS as u64 + fd as u64)), 0);
+        assert_eq!(open_mode(out(fd as u64)), READ | WRITE_OR_APPEND);
+
+        MODES[fd as usize].store(0, Relaxed);
+        assert_eq!(open_mode(out(fd as u64)), 0);
         let _ = sys::close(fd);
     }
 }
