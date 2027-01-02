@@ -1,0 +1,2 @@
+kind	name	function	commit	fate	where	test	why
+function	game_args_add			moved	crates/rt-horizon/src/host_os/boot.rs::argument_words	crates/rt-horizon/src/host_os/boot.rs::arguments_without_a_place_are_dropped	

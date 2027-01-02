@@ -71,7 +71,6 @@ run: $(B)/t_motion $(B)/t_touch $(B)/t_gesture $(B)/t_vorbis $(B)/t_vorbis_divid
 	$(B)/t_guest_layout
 	$(B)/t_pack_modules
 	$(B)/t_uecvar
-	$(B)/t_game_args
 	$(B)/t_android_shlib
 	$(B)/t_android_imgmem
 	$(B)/t_android_zshare
@@ -152,7 +151,6 @@ NO_HOST_BUILD = t_altstack
 .PHONY: no-host-build no-host-build-skipped map-limit
 no-host-build: $(addprefix $(B)/,$(NO_HOST_BUILD))
 run: $(B)/t_pack_modules
-run: $(B)/t_game_args
 $(B)/t_symbols: t_symbols.c ../loader.c ../hle.h ../dm.h ../../include/pn_horizon.h $(GAME_H) $(IMP_LIB) $(filter %.a,$(PLAT_LIB)) | $(B)
 	$(CLANG) -O1 -g -Wall -Werror -Wno-unused-function -Wno-deprecated-declarations -I.. $(GINC) -o $@ t_symbols.c $(call IMP_LINK,memory) $(PLAT_LIB)
 .PHONY: symbols
@@ -173,9 +171,6 @@ $(GAME_H): FORCE
 	$(MAKE) -C .. game_profile GAME=$(GAME)
 $(B)/t_pack_modules: t_pack_modules.c ../../include/pn_horizon.h $(RT_LIB) | $(B)
 	$(CLANG) -O1 -Wall -Werror -fsanitize=undefined -I.. -o $@ t_pack_modules.c $(call RT_LINK,horizon)
-# DM_GAME_ARGS_ADD's words after the game's arguments (game_args.h, main.c)
-$(B)/t_game_args: t_game_args.c ../game_args.h | $(B)
-	$(CLANG) -O1 -Wall -Werror -fsanitize=undefined -I.. -o $@ t_game_args.c
 
 $(B)/t_heap_size: t_heap_size.c ../hle_svc.c ../dm.h ../../include/pn_memory.h ../../include/pn_horizon.h $(GAME_H) $(RT_LIB) $(filter %.a,$(PLAT_LIB)) | $(B)
 	$(CLANG) -O1 -Wall -Werror -Wno-unused-function -fsanitize=undefined -I.. $(GINC) -o $@ t_heap_size.c $(call RT_LINK,memory horizon) $(PLAT_LIB)

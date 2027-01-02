@@ -18,9 +18,17 @@ pub(crate) fn parse_fastboot_pairs(spec: &str) -> Vec<(&str, &str, bool)> {
     out
 }
 
+/// The words of `spec` the game still gets as arguments when it has `argc`, split at spaces and, with
+/// `tabs`, at tabs: at most 63 in all, as the last of the 64 places stays null.
+pub(crate) fn argument_words(spec: &str, tabs: bool, argc: usize) -> impl Iterator<Item = &str> {
+    spec.split(move |c| c == ' ' || (tabs && c == '\t'))
+        .filter(|word| !word.is_empty())
+        .take(63usize.saturating_sub(argc))
+}
+
 #[cfg(target_os = "android")]
 mod android {
-    use super::parse_fastboot_pairs;
+    use super::{argument_words, parse_fastboot_pairs};
     use core::ffi::{CStr, c_char, c_int, c_void};
     use core::ptr::{null, null_mut};
     use core::sync::atomic::{AtomicBool, Ordering::*};
@@ -184,21 +192,12 @@ mod android {
     static mut PRE_TH: libc::pthread_t = 0;
     static mut PRE_PROFILE: *mut PnBootProfile = null_mut();
 
-    fn append_args(spec: &str, split_tabs: bool) {
-        let iter = if split_tabs {
-            spec.split([' ', '\t']).collect::<Vec<_>>()
-        } else {
-            spec.split(' ').collect::<Vec<_>>()
-        };
-        for tok in iter.into_iter().filter(|s| !s.is_empty()) {
-            let argc = unsafe { G_ARGC };
-            if argc >= 63 {
-                break;
-            }
-            if let Ok(cs) = CString::new(tok) {
+    fn append_args(spec: &str, tabs: bool) {
+        for word in argument_words(spec, tabs, unsafe { G_ARGC } as usize) {
+            if let Ok(cs) = CString::new(word) {
                 unsafe {
-                    G_ARGV[argc as usize] = cs.into_raw();
-                    G_ARGC = argc + 1;
+                    G_ARGV[G_ARGC as usize] = cs.into_raw();
+                    G_ARGC += 1;
                 }
             }
         }
@@ -658,5 +657,27 @@ mod tests {
     fn fastboot_skips_malformed_tokens_and_empty_spacing() {
         let got = parse_fastboot_pairs("  NOEQ  A=1  B=x=y  ");
         assert_eq!(got, vec![("A", "1", false), ("B", "x=y", false)]);
+    }
+
+    fn words(spec: &str, tabs: bool, argc: usize) -> Vec<&str> {
+        argument_words(spec, tabs, argc).collect()
+    }
+
+    #[test]
+    fn arguments_are_the_words_between_spaces() {
+        assert_eq!(words("-a=0.75  -b=x=y ", false, 1), ["-a=0.75", "-b=x=y"]);
+        assert!(words("   ", false, 1).is_empty() && words("", false, 1).is_empty());
+    }
+
+    #[test]
+    fn only_the_added_arguments_are_split_at_tabs() {
+        assert_eq!(words("\t-a \t-b\t", true, 1), ["-a", "-b"]);
+        assert_eq!(words("-a\t-b", false, 1), ["-a\t-b"]);
+    }
+
+    #[test]
+    fn arguments_without_a_place_are_dropped() {
+        assert_eq!(words("x1 x2 x3 x4", true, 60), ["x1", "x2", "x3"]);
+        assert!(words("x1", true, 63).is_empty() && words("x1", true, 64).is_empty());
     }
 }

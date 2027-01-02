@@ -1,0 +1,2 @@
+kind	name	function	commit	fate	where	test	why
+function	main			moved	crates/rt-horizon/src/host_os/boot.rs::arguments_without_a_place_are_dropped	crates/rt-horizon/src/host_os/boot.rs::arguments_without_a_place_are_dropped	
