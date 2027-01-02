@@ -1,0 +1,2 @@
+kind	name	function	commit	fate	where	test	why
+function	main			moved	crates/rt-vk-backend/src/replay_helpers.rs::sparse_plain_is_on_unless_the_profile_says_off	crates/rt-vk-backend/src/replay_helpers.rs::sparse_plain_is_on_unless_the_profile_says_off	

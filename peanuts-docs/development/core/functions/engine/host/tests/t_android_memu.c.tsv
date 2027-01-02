@@ -1,0 +1,2 @@
+kind	name	function	commit	fate	where	test	why
+function	t_order			moved	crates/rt-vk-backend/src/diag/host/memu_batch.rs::order_passes_over_entries_not_met_and_fills_up	crates/rt-vk-backend/src/diag/host/memu_batch.rs::order_passes_over_entries_not_met_and_fills_up	

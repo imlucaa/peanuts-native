@@ -7,7 +7,6 @@
 #include <stdlib.h>
 #include <time.h>
 #include "vka_fd_alias.h"
-#include "vka_compwake.h"
 #include "vk_android.h"   // vka_guest_enabled
 #include "vka_hal.h"
 #include "../nvn/dmsh_chain.h"
@@ -1062,7 +1061,7 @@ void vka_fence_post(uint64_t fence, void *ops, int n, void (*run)(void *, int), 
     }
     g_post[fence % POST_RING] = (post_rec){fence, ops, n, run, cut};
     if (fence > g_submitted) g_submitted = fence;
-    vkcw_wake(&g_scv, g_comp_idle);   // only while it sleeps (vka_compwake.h)
+    vkcw_wake(&g_scv, g_comp_idle);   // only while it sleeps (rt-vk-backend replay_helpers.rs)
     pthread_mutex_unlock(&g_fmu);
 }
 void vka_fence_cpu(uint64_t fence, void *ops, int n, void (*run)(void *, int)) {
@@ -1534,7 +1533,7 @@ static void *completion_main(void *arg) {
     uint64_t stall_t0 = 0, stall_at = 0; int stall_logged = 0, parts_logged = 0;
     for (;;) {
         pthread_mutex_lock(&g_fmu);
-        vkcw_sleep(&g_scv, &g_fmu, &g_comp_idle, &g_done, &g_submitted);   // (g_comp_idle: vka_fence_post; vka_compwake.h)
+        vkcw_sleep(&g_scv, &g_fmu, &g_comp_idle, &g_done, &g_submitted);   // (g_comp_idle: vka_fence_post; rt-vk-backend replay_helpers.rs)
         // Wait for the next fence, not the last one handed to the queue: each fence is published (and its waiters woken) when the GPU reaches it. Waiting for the last one
         // held every earlier fence back until all work queued at that moment had run: Donkey Kong Bananza waits for its previous frame's last fence after queueing two
         // submissions of the next frame, so its wait ended only when those were done too. DM_VK_DONE_LAST=1 (live) waits for the last one, as before, for A/B runs

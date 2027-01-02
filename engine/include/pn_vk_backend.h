@@ -10329,6 +10329,46 @@ int32_t pn_vkb_present_fmt(int32_t im_vk,
                            uint32_t nvn_fmt);
 
 /**
+ * The present's pin (`DM_VK_PRESENT_BY_STORAGE`): null for a texture whose serial has an image (`serial`), which is presented
+ * by its serial; else what `search` finds over the same storage and shape. The replay holds the texture lock.
+ *
+ * # Safety
+ * `search` must accept `ctx`.
+ */
+void *vka_present_pin(const void *serial,
+                      void *(*search)(void*),
+                      void *ctx);
+
+/**
+ * What `DM_VK_SPARSE_PLAIN_ALL` falls back to, from `DM_GAME_SPARSE_PLAIN_ALL`: on unless the profile says off. A `profile.bin`
+ * from before the default changed holds 0, so it takes the new default too.
+ */
+int32_t sparse_plain_all_default(uint32_t profile);
+
+/**
+ * The completion thread, holding `mu`: sleeps while every submitted fence is done; `idle` is set while it sleeps. `cv` is its
+ * `pthread_cond_t`, `mu` the fences' `pthread_mutex_t`.
+ *
+ * # Safety
+ * The caller holds `mu`, which guards `idle`, `done` and `submitted`; `cv` and `mu` are initialized.
+ */
+void vkcw_sleep(void *cv,
+                void *mu,
+                int32_t *idle,
+                const uint64_t *done,
+                const uint64_t *submitted);
+
+/**
+ * The replay, holding the fences' mutex, after raising the submitted count: wakes the completion thread only if it sleeps (a
+ * futex call at every submission cost ~14 % of the replay thread in one game). Returns whether it woke it.
+ *
+ * # Safety
+ * `cv` is the initialized `pthread_cond_t` that [`vkcw_sleep`] waits on, and the caller holds its mutex.
+ */
+int32_t vkcw_wake(void *cv,
+                  int32_t idle);
+
+/**
  * Fills a driver segment as the GPU's driver would ([`pn_pso_vka_drv_fill`]), the pixel stage's sample table with it.
  *
  * # Safety

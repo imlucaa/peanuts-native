@@ -2,7 +2,6 @@
 // DM_VK_MEMU_LIB=<dmsh_vk.lib> converts and validates every task/mesh/per-prim FS in a real library; DM_VK_MEMU_OUT=<dir> dumps GL-depth-0 .in/.cs/.vs/.flat.spv files.
 #include "../../gfx/vk_android/vka_memu_spv.h"
 #include "../../gfx/vk_android/vka_memu_abi.h"
-#include "../../gfx/vk_android/vka_memu_order.h"
 #include "../../gfx/vk_android/vka_shlib.h"
 #include "memu/memu_fixtures.h"
 #include <stdio.h>
@@ -62,31 +61,6 @@ static int convert(const uint32_t *w, size_t nw, int gl, const char *tag, PnMemu
     return ok;
 }
 
-static void t_order(void) {
-    static const char rec[4] = {0};
-    const void *a = &rec[0], *b = &rec[1], *c = &rec[2];
-    vka_memu_order o; vka_memu_order_reset(&o);
-    CHECK(vka_memu_order_add(&o, a) == 0 && vka_memu_order_add(&o, b) == 1 && vka_memu_order_add(&o, a) == 2 && vka_memu_order_add(&o, b) == 3 && vka_memu_order_add(&o, c) == 4, "entries in walk order");
-    CHECK(vka_memu_order_find(&o, a) == 0 && vka_memu_order_find(&o, a) == 0, "find does not take");
-    CHECK(vka_memu_order_take(&o, a) == 0 && vka_memu_order_take(&o, b) == 1, "prepass meetings: entries 0, 1");
-    CHECK(vka_memu_order_find(&o, a) == 2, "after the prepass, record a still has an entry");
-    CHECK(vka_memu_order_take(&o, a) == 2 && vka_memu_order_take(&o, b) == 3, "colour pass meetings: entries 2, 3");
-    CHECK(vka_memu_order_take(&o, a) == -1 && o.next == 4 && vka_memu_order_find(&o, b) == -1, "third meeting of a has no entry");
-    CHECK(vka_memu_order_take(&o, c) == 4 && o.next == 5, "c");
-    vka_memu_order_reset(&o); vka_memu_order_add(&o, a); vka_memu_order_add(&o, b); vka_memu_order_add(&o, c);
-    CHECK(vka_memu_order_take(&o, b) == 1 && vka_memu_order_find(&o, a) == -1 && vka_memu_order_take(&o, c) == 2, "an entry not met is passed over");
-    uint16_t bar[5] = {0, 0, 1, 2, 2};
-    vka_memu_order_reset(&o); for (int i = 0; i < 5; i++) vka_memu_order_add(&o, i == 4 ? c : i & 1 ? b : a);
-    CHECK(vka_memu_order_take(&o, a) == 0, "entry 0 taken");
-    CHECK(vka_memu_order_cut(&o, bar, 1) == 2 && o.n == 3 && o.next == 1, "barrier cut drops 2 trailing entries");
-    CHECK(vka_memu_order_find(&o, c) == -1 && vka_memu_order_take(&o, b) == 1 && vka_memu_order_take(&o, a) == 2, "remaining entries stay");
-    CHECK(vka_memu_order_cut(&o, bar, 1) == 0 && o.n == 3, "nothing past it: no entry dropped");
-    vka_memu_order_reset(&o); for (int i = 0; i < 5; i++) vka_memu_order_add(&o, a);
-    CHECK(vka_memu_order_take(&o, a) == 0 && vka_memu_order_take(&o, a) == 1 && vka_memu_order_cut(&o, bar, 0) == 3 && o.n == 2 && o.next == 2, "first barrier cut keeps entries before it");
-    vka_memu_order_reset(&o); for (int i = 0; i < VKA_MEMU_ORDER_MAX; i++) vka_memu_order_add(&o, a);
-    CHECK(vka_memu_order_add(&o, b) == -1 && o.n == VKA_MEMU_ORDER_MAX, "a full batch takes no more");
-}
-
 // A generated vertex shader against a pixel shader (vka_memu_vs_feeds' parts): the locations each writes and reads. Every pixel shader input must be a vertex output
 // (Vulkan; Qualcomm refuses the pipeline with -13), so the prewarm list drops a record of a pair that leaves one unwritten
 static void t_feeds(void) {
@@ -102,7 +76,6 @@ static void t_feeds(void) {
 int main(void) {
     g_val = system("spirv-val --version >/dev/null 2>&1") == 0;
     g_out = getenv("DM_VK_MEMU_OUT");
-    t_order();
     t_feeds();
     char err[256]; PnMemuLayout L; size_t on;
     CHECK(vka_memu_layout_of(MEMU_MESH_TRI, sizeof MEMU_MESH_TRI / 4, &L, err, sizeof err), "triangle mesh layout (%s)", err);

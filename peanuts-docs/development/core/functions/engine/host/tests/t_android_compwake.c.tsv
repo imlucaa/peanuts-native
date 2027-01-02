@@ -1,0 +1,4 @@
+kind	name	function	commit	fate	where	test	why
+function	consumer			moved	crates/rt-vk-backend/src/replay_helpers.rs::no_fence_is_missed	crates/rt-vk-backend/src/replay_helpers.rs::no_fence_is_missed	
+function	main			moved	crates/rt-vk-backend/src/replay_helpers.rs::no_fence_is_missed	crates/rt-vk-backend/src/replay_helpers.rs::no_fence_is_missed	
+function	too_long			moved	crates/rt-vk-backend/src/replay_helpers.rs::no_fence_is_missed	crates/rt-vk-backend/src/replay_helpers.rs::no_fence_is_missed	

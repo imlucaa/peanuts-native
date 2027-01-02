@@ -52,7 +52,6 @@ $(B)/t_rt_link: t_rt_link.c $(RT_LIB) | $(B)
 	$(CLANG) -O1 -g -Wall -Werror -o $@ t_rt_link.c $(call RT_LINK,$(RT_ALL))
 # PEANUTS end
 
-run: $(B)/t_android_compwake   # (a prerequisite of run; its line in the recipe below runs it)
 run: $(B)/t_touch_hist   # host_os/touch.rs touch_history (a prerequisite of run; its line in the recipe below runs it)
 run: $(B)/t_guest_layout   # rt-memory guest_layout.rs, the alias region's size (a prerequisite of run; its line in the recipe below runs it)
 run: $(B)/t_motion $(B)/t_touch $(B)/t_gesture $(B)/t_vorbis $(B)/t_vorbis_divides $(B)/t_haptics
@@ -84,7 +83,6 @@ run: $(B)/t_motion $(B)/t_touch $(B)/t_gesture $(B)/t_vorbis $(B)/t_vorbis_divid
 	$(B)/t_android_mapbudget
 	$(B)/t_android_auto
 	$(B)/t_android_dgate
-	$(B)/t_android_presentpin   # the present's pin only on a serial miss (vka_presentpin.h)
 	$(B)/t_android_imgfam   # image families (vka_imgfam.h)
 # A BindProgram record's own copy of the program and its keys (crates/rt-nvn/src/bindings.rs)
 	$(B)/t_nvn_progsnap
@@ -95,8 +93,6 @@ run: $(B)/t_motion $(B)/t_touch $(B)/t_gesture $(B)/t_vorbis $(B)/t_vorbis_divid
 	$(B)/t_android_retire
 # shader images viewed as raw R32 (profile image_raw32)
 	$(B)/t_android_raw32
-# uncompressed SPARSE plain-pool tracking and 2D_ARRAY mip mirroring (profile sparse_plain_all)
-	$(B)/t_android_sparse_plain
 # cube views' layers, NVN cubes as Vulkan faces
 	$(B)/t_android_cubeview
 # occlusion queries out of tile memory (DM_VK_OQ_SYSMEM)
@@ -111,7 +107,6 @@ run: $(B)/t_motion $(B)/t_touch $(B)/t_gesture $(B)/t_vorbis $(B)/t_vorbis_divid
 	$(B)/t_android_fgbackend
 	$(B)/t_android_fpenv
 	$(B)/t_android_qsched
-	$(B)/t_android_compwake
 	$(B)/t_android_memu
 	$(B)/t_android_memuahead
 # tests that were built as prerequisites of run but never ran
@@ -364,7 +359,7 @@ coverage:
 	@$(call cov_export,$(B)/cov)
 # t_android_texcontent joins the list below
 # The Android host's pure parts
-run: $(B)/t_android_shlib $(B)/t_android_imgmem $(B)/t_android_zshare $(B)/t_android_mapbudget $(B)/t_android_wbfollow $(B)/t_android_pace $(B)/t_android_skipwarn $(B)/t_android_gmem $(B)/t_android_fpenv $(B)/t_android_qsched $(B)/t_android_texown $(B)/t_android_texcontent $(B)/t_android_memu $(B)/t_android_auto $(B)/t_android_dgate $(B)/t_android_presentpin $(B)/t_android_glattr   # PEANUTS: t_android_glattr $(B)/t_android_compwake
+run: $(B)/t_android_shlib $(B)/t_android_imgmem $(B)/t_android_zshare $(B)/t_android_mapbudget $(B)/t_android_wbfollow $(B)/t_android_pace $(B)/t_android_skipwarn $(B)/t_android_gmem $(B)/t_android_fpenv $(B)/t_android_qsched $(B)/t_android_texown $(B)/t_android_texcontent $(B)/t_android_memu $(B)/t_android_auto $(B)/t_android_dgate $(B)/t_android_glattr   # PEANUTS: t_android_glattr
 # The Android Vulkan replay's shader library reader and binding walker (rt-pso) with the vendored zstd decoder, the older ABIs it plays (vka_abi_compat.h) and the write log's formats (rt-memory); DM_VK_SHLIB=<dmsh_vk.lib> adds the real library
 VKA = ../../gfx/vk_android
 $(B)/zstddeclib.o: ../../../third_party/zstd/zstddeclib.c | $(B)
@@ -425,17 +420,11 @@ run: $(B)/t_android_retire
 $(B)/t_android_raw32: t_android_raw32.c ../../include/pn_texture.h $(RT_LIB) | $(B)
 	$(CLANG) -O1 -g -Wall -Werror -Wno-unused-function -fsanitize=address,undefined -I.. -o $@ t_android_raw32.c $(call RT_LINK,texture)
 run: $(B)/t_android_raw32
-# uncompressed SPARSE plain-pool tracking and 2D_ARRAY / SPARSE plain mip mirroring (vka_sparse_plain.h; profile sparse_plain_all)
-$(B)/t_android_sparse_plain: t_android_sparse_plain.c $(VKA)/vka_sparse_plain.h $(RT_LIB) | $(B)
-	$(CLANG) -O1 -g -Wall -Werror -Wno-unused-function -fsanitize=address,undefined -I.. -o $@ t_android_sparse_plain.c $(call RT_LINK,vk_backend)
-run: $(B)/t_android_sparse_plain
 # Automatic defaults by driver: the rules and the "[auto]" log line (rt-gpu-hal auto_defaults.rs; vka_dev.c auto_log)
 $(B)/t_android_auto: t_android_auto.c ../../include/pn_gpu_hal.h $(RT_LIB) | $(B)
 	$(CLANG) -O1 -g -Wall -Werror -Wno-unused-function -fsanitize=address,undefined -I.. -o $@ t_android_auto.c $(call RT_LINK,gpu_hal)
 $(B)/t_android_dgate: t_android_dgate.c ../../include/pn_engine_config.h $(RT_LIB) | $(B)
 	$(CLANG) -O1 -g -Wall -Werror -Wno-unused-function -fsanitize=address,undefined -I.. -o $@ t_android_dgate.c $(call RT_LINK,config)
-$(B)/t_android_presentpin: t_android_presentpin.c $(VKA)/vka_presentpin.h $(RT_LIB) | $(B)
-	$(CLANG) -O1 -g -Wall -Werror -Wno-unused-function -fsanitize=address,undefined -I.. -o $@ t_android_presentpin.c $(call RT_LINK,vk_backend)
 # a cube view's layer range, NVN cubes as Vulkan faces (rt-texture; vka_tex_desc.c cube_view_layers)
 run: $(B)/t_android_cubeview
 $(B)/t_android_cubeview: t_android_cubeview.c ../../include/pn_texture.h $(RT_LIB) | $(B)
@@ -560,11 +549,9 @@ $(B)/t_android_glattr: t_android_glattr.c ../../include/pn_gpu_hal.h $(RT_LIB) |
 # GPU waits across NVN queues on the Android replay (engine/gfx/vk_android/vka_qsched.h): parks, producers, the SDK's predicates, syncs, timeline signals, safety valves
 $(B)/t_android_qsched: t_android_qsched.c $(VKA)/vka_qsched.h ../../include/pn_scheduler.h $(RT_LIB) | $(B)
 	$(CLANG) -O1 -g -Wall -Werror -Wno-unused-function -fsanitize=address,undefined -I.. -o $@ t_android_qsched.c $(call RT_LINK,scheduler)
-$(B)/t_android_compwake: t_android_compwake.c $(VKA)/vka_compwake.h $(RT_LIB) | $(B)
-	$(CLANG) -O1 -g -Wall -Werror -Wno-unused-function -fsanitize=address,undefined -I.. -o $@ t_android_compwake.c $(call RT_LINK,vk_backend)
 
 # NVN2 task and mesh draws through compute (rt-pso/src/memu): the fixtures in memu/ converted and validated by spirv-val when it is on the PATH; DM_VK_MEMU_LIB=<dmsh_vk.lib> adds every task and mesh module of a real library
-$(B)/t_android_memu: t_android_memu.c $(VKA)/vka_memu_spv.h $(VKA)/vka_memu_abi.h $(VKA)/vka_memu_order.h $(VKA)/vka_shlib.h $(VKA)/vka_abi_compat.h memu/memu_fixtures.h $(B)/zstddeclib.o $(RT_LIB) | $(B)
+$(B)/t_android_memu: t_android_memu.c $(VKA)/vka_memu_spv.h $(VKA)/vka_memu_abi.h $(VKA)/vka_shlib.h $(VKA)/vka_abi_compat.h memu/memu_fixtures.h $(B)/zstddeclib.o $(RT_LIB) | $(B)
 	$(CLANG) -O1 -g -Wall -Werror -Wno-unused-function -fsanitize=address,undefined -I.. -o $@ t_android_memu.c $(B)/zstddeclib.o $(call RT_LINK,pso)
 # Whether the replay looks ahead for mesh draws (rt-rendergraph)
 $(B)/t_android_memuahead: t_android_memuahead.c ../../include/pn_rendergraph.h $(RT_LIB) | $(B)

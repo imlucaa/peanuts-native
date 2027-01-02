@@ -1,10 +1,10 @@
-"""SPARSE textures in CPU-accessible plain pools (engine/gfx/vk_android/vka_sparse_plain.h, DM_VK_SPARSE_PLAIN_ALL): the Android replay tracks the uncompressed
+"""SPARSE textures in CPU-accessible plain pools (crates/rt-vk-backend/src/replay_helpers.rs, DM_VK_SPARSE_PLAIN_ALL): the Android replay tracks the uncompressed
 ones as well as the block-compressed ones and mirrors 2D_ARRAY / SPARSE plain mip copies for every game since 0.1.11. It was the profile key
 sparse_plain_all on (OCTOPATH TRAVELER's stretched terrain walls, #1047). game.py writes the key as 0 not set (the replay's default, on), 1 on, 2 off, so a
 profile.bin built before the change (0 for every game without the key) takes the new default, and `sparse_plain_all off` still turns it off for one game.
-The decisions are unit-tested in crates/rt-texture/src/content.rs and engine/host/tests/t_android_sparse_plain.c.
+The decisions are unit-tested in crates/rt-texture/src/content.rs and crates/rt-vk-backend/src/replay_helpers.rs.
 
-Checked here: game.py's values, that the replay reads the switch in one place, through sparse_plain_all_default, the docs row, and that the C enum matches game.py."""
+Checked here: game.py's values, that the replay reads the switch in one place, through sparse_plain_all_default, the docs row, and that the Rust side matches game.py."""
 from pathlib import Path
 import os
 import re
@@ -57,13 +57,13 @@ class Replay(unittest.TestCase):
         mirror = src[re.search(r'(?m)^\w.*\bvka_tex_mirror_mip\(.*\{', src).start():]
         self.assertIn('int all = tex_sparse_plain_all_on();', mirror[:mirror.index('\n}\n')])
 
-    def test_enum_matches_game_py(self):
-        h = (ROOT / 'engine/gfx/vk_android/vka_sparse_plain.h').read_text(encoding='utf-8')
-        m = re.search(r'VKA_SPARSE_PLAIN_UNSET = (\d+), VKA_SPARSE_PLAIN_ON = (\d+), VKA_SPARSE_PLAIN_OFF = (\d+)', h)
+    def test_off_matches_game_py(self):
+        rs = (ROOT / 'crates/rt-vk-backend/src/replay_helpers.rs').read_text(encoding='utf-8')
+        m = re.search(r'const SPARSE_PLAIN_OFF: u32 = (\d+);', rs)
         self.assertIsNotNone(m)
         sys.path.insert(0, str(GAME.parent))
         import game
-        self.assertEqual(tuple(int(x) for x in m.groups()), (game.SPARSE_PLAIN_VALUE[''], game.SPARSE_PLAIN_VALUE['on'], game.SPARSE_PLAIN_VALUE['off']))
+        self.assertEqual(game.SPARSE_PLAIN_VALUE, {'': 0, 'on': 1, 'off': int(m.group(1))})
 
     def test_docs_row(self):
         rows = [ln for ln in (ROOT / 'peanuts-docs/reference/env_switches.tsv').read_text(encoding='utf-8').splitlines() if ln.startswith('DM_VK_SPARSE_PLAIN_ALL\t')]

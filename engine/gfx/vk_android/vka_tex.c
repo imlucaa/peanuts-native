@@ -14,8 +14,6 @@
 #include "vka_abi_compat.h"
 #pragma weak vka_fileback_bytes
 #include "game_profile.h"
-#include "vka_presentpin.h"   // PEANUTS(upstream-candidate): the present's pin only on a serial miss (engine/host/tests/t_android_presentpin.c)
-#include "vka_sparse_plain.h"   // PEANUTS: profile sparse_plain_all, on by default (first_mode, vka_tex_mirror_mip)
 #include "../nvn/nvn_tex.h"
 _Static_assert(PN_MEM_IF_NVN_TARGET_2D == NVN_TEXTURE_TARGET_2D && PN_MEM_IF_NVN_FLAGS == (NVN_TEXTURE_FLAGS_IMAGE | NVN_TEXTURE_FLAGS_COMPRESSIBLE)
                && PN_MEM_IF_NVN_POOL_CPU_NO_ACCESS == NVN_MEMORY_POOL_FLAGS_CPU_NO_ACCESS, "pn_memory.h's imgfam NVN values");
@@ -1270,7 +1268,7 @@ vka_img *vka_tex_acquire(uint64_t serial) {
     pthread_mutex_lock(&g_tmu); smap_ent *e = map_get(serial); vka_img *im = e ? e->im : NULL; if (im) pn_vkb_tex_hold(im); pthread_mutex_unlock(&g_tmu); return im;
 }
 // PEANUTS(upstream-candidate) begin: the present's window texture: no pin when its serial has an image (the present thread takes it by serial, as before), else the live image
-// over the same storage and shape that vka_tex_get would share (vka_presentpin.h). AO Tennis 2 draws each frame through a new texture object over the window texture's
+// over the same storage and shape that vka_tex_get would share (rt-vk-backend replay_helpers.rs). AO Tennis 2 draws each frame through a new texture object over the window texture's
 // storage, so the window textures themselves never get an image of their own (the picture was black)
 typedef struct { const tex_t *t; } pin_ctx;
 static void *pin_search(void *c) {   // g_tmu held

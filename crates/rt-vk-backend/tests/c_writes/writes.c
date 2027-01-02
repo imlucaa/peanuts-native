@@ -23,7 +23,9 @@
 #endif
 #include "pn_texture.h"
 #include "pn_vk_backend.h"
-#include "vka_sparse_plain.h"
+#ifndef NEW
+#include "vka_sparse_plain.h"   // (BASE's own, generate.py)
+#endif
 #include "../tex/nvn_deswizzle.h"
 typedef PnFormatPlan vka_fmt;
 

@@ -49,7 +49,8 @@ static void pn_vkb_slow_wait_note(const char *s, uint64_t w, uint64_t want, uint
 static const char *pn_env_get(const char *k) { (void)k; return NULL; }
 static int gate_cw_enter(uint64_t f) { (void)f; return -1; }
 static void gate_cw_leave(int s) { (void)s; }
-#include "vka_compwake.h"
+void vkcw_sleep(void *cv, void *mu, int *idle, const uint64_t *done, const uint64_t *submitted);   // rt-vk-backend replay_helpers.rs
+int vkcw_wake(void *cv, int idle);
 #include "fences.inc"
 
 enum { SUBMISSIONS = 6000 };   // (more than the ring has places)

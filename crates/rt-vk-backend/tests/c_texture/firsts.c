@@ -1,7 +1,9 @@
 // SPDX-License-Identifier: GPL-3.0-only
 // Copyright (C) 2026 davdxpx
 // What the first use of a texture asks of the replay (generate.py): the answers are the input's
-#include "../../gfx/vk_android/vka_sparse_plain.h"
+#ifndef NEW
+#include "../../gfx/vk_android/vka_sparse_plain.h"   // (BASE's own, generate.py)
+#endif
 static struct {
     int live, sparse, flushed, tracked, video, image_at, image_over, overlay, nvn2, follow, key_dirty, key_flush, sampled, copied, zero_log, stride;
     unsigned pool_flags;

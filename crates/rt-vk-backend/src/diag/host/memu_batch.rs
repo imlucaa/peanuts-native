@@ -14,7 +14,7 @@
 //! the pass opens with no render pass break.
 //!
 //! A draw's entry is the next one of its record in walk order, not the first one of its record
-//! (`vka_memu_order.h`: one look-ahead can meet a record more than once). The look-ahead also
+//! ([`Order`]: one look-ahead can meet a record more than once). The look-ahead also
 //! crosses game barriers (`DM_VK_MESH_EMU_BAR`): each entry keeps how many it crossed before its
 //! draw (`bar`); the replay counts the barriers it meets (`vka_memu_bar_met`) and drops the entries
 //! past one it did not take inside the pass.
@@ -51,7 +51,7 @@ use std::ptr::{null, null_mut};
 use std::sync::Mutex;
 use std::sync::atomic::{AtomicI32, Ordering::Relaxed};
 
-/// `VKA_MEMU_ORDER_MAX` / `MEMU_MAX`.
+/// The mesh draws one look-ahead batch holds.
 const MEMU_MAX: usize = 128;
 /// `vka_memu_abi.h` constants.
 const REC_WORDS: usize = 32;
@@ -151,7 +151,8 @@ unsafe extern "C" {
     fn vka_tex_id_view(id: c_int, cb: Handle, dim: u8, storage: c_int, layout: *mut i32) -> u64;
 }
 
-/// Walk-order record list matching `vka_memu_order.h`.
+/// The records of a batch in walk order, one entry per meeting. `next` is the replay's cursor: a draw takes the next entry of its
+/// record from there, so the second meeting of a record gets its own shaders and mesh output.
 struct Order {
     p: [*const u8; MEMU_MAX],
     n: usize,
@@ -1056,6 +1057,31 @@ mod tests {
         assert_eq!(o.cut(&bar, 0), 1);
         assert_eq!(o.n, 1);
         assert_eq!(o.next, 1);
+    }
+
+    #[test]
+    fn order_passes_over_entries_not_met_and_fills_up() {
+        let [a, b, c] = [0x10usize, 0x20, 0x30].map(|p| p as *const u8);
+        let mut o = Order::new();
+        for rec in [a, b, c] {
+            o.add(rec).unwrap();
+        }
+        assert_eq!(o.take(b), Some(1));
+        assert_eq!(o.take(a), None);
+        assert_eq!(o.next, 2, "a miss leaves the cursor");
+        assert_eq!(o.take(c), Some(2));
+        let mut bar = [1; MEMU_MAX];
+        bar[0] = 0;
+        assert_eq!(o.cut(&bar, 1), 0);
+        assert_eq!((o.n, o.next), (3, 3));
+        assert_eq!(o.cut(&bar, 0), 2, "every entry past the barrier goes");
+        assert_eq!((o.n, o.next), (1, 1));
+        o.reset();
+        for i in 0..MEMU_MAX {
+            assert_eq!(o.add(a), Some(i));
+        }
+        assert_eq!(o.add(b), None);
+        assert_eq!(o.n, MEMU_MAX);
     }
 
     #[test]
