@@ -2021,6 +2021,12 @@ pub fn rawload_base_env() -> bool {
     rawload_base_mode() == 1
 }
 
+/// Reads `DM_VK_RAWLOAD_BLOCK` (default `false`, opt-in): checks a compute shader's raw global
+/// loads (including compute-emulated task and mesh shaders) once per stretch of a basic block.
+pub fn rawload_block_env() -> bool {
+    parse_fadd_reduce(env_nonempty("DM_VK_RAWLOAD_BLOCK").as_deref())
+}
+
 /// Process-global latch indicating whether identity guest memory (`DM_VK_GIDENT`) is active.
 static GIDENT_ACTIVE: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 
@@ -2309,6 +2315,7 @@ mod texture_switch_tests {
         let _ = ubo_rows_mode();
         let _ = rawload_base_env();
         let _ = rawload_base_mode();
+        let _ = rawload_block_env();
     }
 
     #[test]

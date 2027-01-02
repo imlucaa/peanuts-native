@@ -11,7 +11,7 @@ use super::fadd::fadd_reduce;
 use super::host::{Few, s};
 use super::library::*;
 use super::rawload::{
-    Based, based_raw_loads, cache_wide_raw_loads, direct_raw_load_runs,
+    Based, Blocks, based_raw_loads, block_raw_loads, cache_wide_raw_loads, direct_raw_load_runs,
     direct_raw_loads_windowed, strip_two_body_vertex,
 };
 use super::rawload_base::{rawload_base_cached, rawload_base_windowed};
@@ -77,6 +77,7 @@ pub(super) struct Said {
     fadd: Few,
     rawload: Few,
     rawload_base: Few,
+    rawload_block: Few,
     ubo_rows: Few,
     memu_sinks_refused: Few,
     memu_sinks: Few,
@@ -252,6 +253,22 @@ impl Maker {
             return None;
         }
         step(|| Ok(based_raw_loads(w))).ok().flatten()
+    }
+
+    /// `DM_VK_RAWLOAD_BLOCK`: a compute module's raw global loads checked a stretch of a block at
+    /// a time (including compute-emulated task and mesh shaders). Disabled under verified-identity
+    /// `DM_VK_RAWLOAD=2`.
+    fn blocks_mode(&self, w: &[u32]) -> Option<Blocks> {
+        let h = &self.host;
+        if !h.rawload_block
+            || (h.rawload == 2
+                && h.gident_active()
+                && h.gident_all_identity()
+                && h.rawload_window().is_some())
+        {
+            return None;
+        }
+        step(|| Ok(block_raw_loads(w))).ok().flatten()
     }
 
     /// The words of `variant` with what the entry's records call for; `None`: the library has no such module.
@@ -441,6 +458,19 @@ impl Maker {
                 }
                 true
             } else {
+                if let Some(b) = self.blocks_mode(&w) {
+                    w = b.words;
+                    if self.said.rawload_block.within(8) {
+                        h.log(&format!(
+                            "shader {:016x}: {} raw global loads in {} stretch{} behind {} checks (DM_VK_RAWLOAD_BLOCK=1)",
+                            sh.key,
+                            b.reads,
+                            b.stretches,
+                            s(b.stretches),
+                            b.checks
+                        ));
+                    }
+                }
                 false
             }
         } else {

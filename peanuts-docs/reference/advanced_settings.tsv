@@ -640,6 +640,7 @@ DM_VK_RANGE_WATCH_FRAMES	developer	Diagnostics			text			both
 DM_VK_RAW32	developer	Graphics			text			both						
 DM_VK_RAWLOAD	developer	Graphics			text			both						
 DM_VK_RAWLOAD_BASE	developer	Graphics			text			both						
+DM_VK_RAWLOAD_BLOCK	developer	Graphics			text			both						
 DM_VK_RAWLOAD_ONE	developer	Graphics			text			both						
 DM_VK_RAWLOAD_RUNS	developer	Graphics			text			both						
 DM_VK_RC_GPU	developer	Graphics			text			both						

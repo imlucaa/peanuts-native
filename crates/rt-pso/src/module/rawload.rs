@@ -20,7 +20,7 @@ use crate::spv::*;
 use rt_config::RawloadWindow;
 
 mod based;
-pub(crate) use based::{Based, based_raw_loads};
+pub(crate) use based::{Based, Blocks, based_raw_loads, block_raw_loads};
 #[cfg(test)]
 pub(super) use based::tests::shader as raw_load_shader;
 

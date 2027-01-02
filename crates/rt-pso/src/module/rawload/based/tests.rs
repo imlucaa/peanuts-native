@@ -27,7 +27,7 @@ impl Rng {
 }
 
 #[derive(Clone, Copy, PartialEq)]
-enum Kind {
+pub(super) enum Kind {
     Any,
     /// Every pool goes on for gigabytes, and nearly all pointers and indices are good ones.
     Large,
@@ -36,8 +36,8 @@ enum Kind {
 }
 
 /// The game's pools (start, end, delta), sorted and apart from each other, their table, and what every word of memory is.
-struct World {
-    seed: u64,
+pub(super) struct World {
+    pub(super) seed: u64,
     kind: Kind,
     pools: Vec<(u64, u64, u64)>,
     table: Vec<u32>,
@@ -46,7 +46,7 @@ struct World {
 const SINK: u64 = 0x7700_0000_0000;
 
 impl World {
-    fn new(seed: u64, kind: Kind) -> Self {
+    pub(super) fn new(seed: u64, kind: Kind) -> Self {
         let mut r = Rng(mix(seed));
         let (mut pools, mut at) = (Vec::new(), 0x1000 + (r.below(1 << 20) << 12));
         for k in 0..1 + r.below(9) {
@@ -145,7 +145,7 @@ impl World {
         self.number(&mut Rng(mix(self.seed ^ at)))
     }
 
-    /// Word `at` of the uniform buffer `var`: numbers and pointers, two words each.
+    /// Word `at` of the buffer `var`: numbers and pointers, two words each.
     fn uniform(&self, var: u32, at: u64) -> u32 {
         let mut r = Rng(mix(self.seed ^ (u64::from(var) << 40) ^ (at / 8)));
         let numbers = match self.kind {
@@ -196,13 +196,24 @@ impl Value {
     }
     fn at(&mut self, path: &[usize]) -> &mut Value {
         path.iter().fold(self, |v, &k| match v {
-            Parts(v) => &mut v[k],
+            Parts(v) => {
+                // (an index from memory may be any)
+                let n = v.len();
+                &mut v[k % n]
+            }
             v => panic!("{v:?} has no part {k}"),
         })
     }
 }
 
-struct Machine<'a> {
+/// What an invocation does that others can see, or that waits for them: the operation and what it was given.
+#[derive(Clone, Debug, PartialEq)]
+pub(super) struct Effect(u32, Vec<Value>);
+
+/// A run that takes longer is not looked at to its end.
+const STEPS: usize = 200_000;
+
+pub(super) struct Machine<'a> {
     w: &'a [u32],
     def: HashMap<u32, usize>,
     stride: HashMap<u32, u64>,
@@ -211,13 +222,23 @@ struct Machine<'a> {
     table: u32,
     values: HashMap<u32, Value>,
     variables: HashMap<u32, Value>,
+    /// What the variables of the module are called whatever their ids are: buffers by their binding, others by their number
+    /// among those of their class.
+    names: HashMap<u32, u32>,
+    /// What was written to buffers and memory, by the word.
+    written: HashMap<(u32, u64), u32>,
+    pub(super) effects: Vec<Effect>,
+    ids: Ids,
+    /// The invocation's number in its subgroup.
+    lane: u64,
+    steps: usize,
     /// How often each function ran.
-    calls: BTreeMap<u32, usize>,
+    pub(super) calls: BTreeMap<u32, usize>,
 }
 
 impl<'a> Machine<'a> {
     /// Runs the entry point of the module; `table`: the variable with the pools.
-    fn run(w: &'a [u32], world: &'a World, table: u32, inputs: u64) -> Self {
+    pub(super) fn run(w: &'a [u32], world: &'a World, table: u32, inputs: u64) -> Self {
         let mut m = Machine {
             w,
             def: HashMap::new(),
@@ -227,8 +248,15 @@ impl<'a> Machine<'a> {
             table,
             values: HashMap::new(),
             variables: HashMap::new(),
+            names: HashMap::new(),
+            written: HashMap::new(),
+            effects: Vec::new(),
+            ids: Ids::default(),
+            lane: 0,
+            steps: 0,
             calls: BTreeMap::new(),
         };
+        let (mut builtin, mut count) = (HashMap::new(), HashMap::new());
         let mut ids = Ids::default();
         let (mut i, mut entry, mut code) = (5, 0, false);
         let mut r = Rng(mix(inputs));
@@ -242,16 +270,44 @@ impl<'a> Machine<'a> {
             code |= op == OP_FUNCTION;
             match op {
                 OP_ENTRY_POINT => entry = ins[2],
+                OP_EXECUTION_MODE if ins[2] == EM_LOCAL_SIZE => {
+                    m.lane = r.below(ins[3..6].iter().product::<u32>().clamp(1, 64).into());
+                }
                 OP_DECORATE if ins[2] == DEC_ARRAY_STRIDE => {
                     m.stride.insert(ins[1], ins[3].into());
+                }
+                OP_DECORATE if ins[2] == DEC_BUILTIN => {
+                    builtin.insert(ins[1], ins[3]);
+                }
+                OP_DECORATE if ins[2] == DEC_BINDING => {
+                    *m.names.entry(ins[1]).or_default() |= 1 << 31 | ins[3];
+                }
+                OP_DECORATE if ins[2] == DEC_DESCRIPTOR_SET => {
+                    *m.names.entry(ins[1]).or_default() |= 1 << 31 | ins[3] << 16;
                 }
                 OP_MEMBER_DECORATE if ins[3] == DEC_OFFSET => {
                     m.offset.insert((ins[1], ins[2]), ins[4].into());
                 }
                 OP_VARIABLE if !code => {
                     let of = m.ins(ins[1])[3];
+                    let n = count.entry(ins[3]).or_insert(ins[3] << 16);
+                    *n += 1;
+                    let name = *m.names.entry(id).or_insert(*n);
                     match ins[3] {
                         SC_INPUT => {
+                            let lane = m.lane;
+                            let v = m.filled(of, &mut || match builtin.get(&id) {
+                                Some(&36) => 64,
+                                Some(&(29 | 41)) => lane,
+                                Some(4416..=4420) => 1 << (lane % 32),
+                                Some(_) => r.below(8),
+                                None => world.number(&mut r).into(),
+                            });
+                            m.variables.insert(id, v);
+                        }
+                        // (what other invocations left there)
+                        SC_WORKGROUP => {
+                            let mut r = Rng(mix(world.seed ^ u64::from(name)));
                             let v = m.filled(of, &mut || world.number(&mut r).into());
                             m.variables.insert(id, v);
                         }
@@ -289,6 +345,11 @@ impl<'a> Machine<'a> {
         m
     }
 
+    /// Whether the run was given up.
+    pub(super) fn is_cut(&self) -> bool {
+        self.steps >= STEPS
+    }
+
     fn ins(&self, id: u32) -> &'a [u32] {
         let at = self.def[&id];
         &self.w[at..at + (self.w[at] >> 16) as usize]
@@ -314,19 +375,118 @@ impl<'a> Machine<'a> {
         let t = self.ins(ty);
         match t[0] & 0xffff {
             OP_TYPE_INT | 22 => {
-                assert_eq!(t[2], 32, "a word");
-                Scalar(u64::from(match var {
-                    0 => self.world.memory(at),
-                    v if v == self.table => self.world.table[at as usize / 4],
-                    v => self.world.uniform(v, at),
-                }))
+                let word = |at: u64| {
+                    u64::from(match var {
+                        _ if self.written.contains_key(&(var, at)) => self.written[&(var, at)],
+                        0 => self.world.memory(at),
+                        // (past the end of a buffer: 0)
+                        v if v == self.table => {
+                            self.world.table.get(at as usize / 4).copied().unwrap_or(0)
+                        }
+                        v => self.world.uniform(self.names[&v], at),
+                    })
+                };
+                Scalar(match t[2] {
+                    64 => word(at) | word(at + 4) << 32,
+                    32 => word(at),
+                    bits => word(at & !3) >> (8 * (at & 3)) & ((1 << bits) - 1),
+                })
             }
             OP_TYPE_VECTOR => Parts(
                 (0..t[3])
                     .map(|k| self.read(var, at + 4 * u64::from(k), t[2]))
                     .collect(),
             ),
+            OP_TYPE_ARRAY => {
+                let n = self.values[&t[3]].int();
+                let stride = self.stride[&ty];
+                Parts(
+                    (0..n)
+                        .map(|k| self.read(var, at + stride * k, t[2]))
+                        .collect(),
+                )
+            }
+            OP_TYPE_STRUCT => Parts(
+                (0u32..)
+                    .zip(&t[2..])
+                    .map(|(k, &t)| self.read(var, at + self.offset[&(ty, k)], t))
+                    .collect(),
+            ),
             op => panic!("loads a type {op}"),
+        }
+    }
+
+    /// Writes `v`, words, to byte `at` of a buffer.
+    fn write(&mut self, var: u32, at: u64, v: &Value) {
+        match v {
+            Parts(v) => (0..)
+                .zip(v)
+                .for_each(|(k, v)| self.write(var, at + 4 * k, v)),
+            v => {
+                self.written.insert((var, at), v.int() as u32);
+            }
+        }
+    }
+
+    /// Notes that the invocation did `op` with `what`.
+    fn effect(&mut self, op: u32, what: Vec<Value>) {
+        self.effects.push(Effect(op, what));
+    }
+
+    /// `p` with the variable's name for its id.
+    fn named(&self, p: Value) -> Value {
+        let name = |v: u32| self.names.get(&v).copied().unwrap_or(v);
+        match p {
+            Byte { var, at, ty: _ } if var != 0 => Byte {
+                var: name(var),
+                at,
+                ty: 0,
+            },
+            Path { var, path } => Path {
+                var: name(var),
+                path,
+            },
+            Byte { var, at, .. } => Byte { var, at, ty: 0 },
+            p => p,
+        }
+    }
+
+    /// The values `ins` is given, in their order.
+    fn given(&mut self, ins: &[u32]) -> Vec<Value> {
+        let mut ids = std::mem::take(&mut self.ids);
+        assert!(ids.read(ins), "operation {}", ins[0] & 0xffff);
+        let v = (ids.positions.iter().map(|&k| k as usize))
+            .filter(|&k| k != ids.ty && k != ids.result)
+            .map(|k| self.named(self.pointer(ins[k])))
+            .collect();
+        self.ids = ids;
+        v
+    }
+
+    fn load(&mut self, p: Value) -> Value {
+        match p {
+            Byte { var, at, ty } if !matches!(self.ins(ty)[0] & 0xffff, 25..=27) => {
+                self.read(var, at, ty)
+            }
+            Byte { var, at, .. } => Scalar(u64::from(self.names[&var]) << 32 | at >> 32), // (an image)
+            Path { var, path } => self.variables.get_mut(&var).unwrap().at(&path).clone(),
+            p => panic!("a load of {p:?}"),
+        }
+    }
+
+    fn store(&mut self, p: Value, v: Value) {
+        match p {
+            Path { var, path } => *self.variables.get_mut(&var).unwrap().at(&path) = v,
+            Byte { var, at, .. } => self.write(var, at, &v),
+            p => panic!("a store to {p:?}"),
+        }
+    }
+
+    /// Whether others see what is written through `p`.
+    fn is_shared(&self, p: &Value) -> bool {
+        match p {
+            Path { var, .. } => self.ins(*var)[3] == SC_WORKGROUP,
+            _ => true,
         }
     }
 
@@ -358,7 +518,8 @@ impl<'a> Machine<'a> {
     fn call(&mut self, f: u32, args: &[Value]) -> Value {
         *self.calls.entry(f).or_default() += 1;
         let (mut i, mut arg, mut block) = (self.def[&f], 0, 0);
-        for _ in 0..1_000_000 {
+        while !self.is_cut() {
+            self.steps += 1;
             let ins = &self.w[i..i + (self.w[i] >> 16) as usize];
             i += ins.len();
             let v = |k: usize| &self.values[&ins[k]];
@@ -384,15 +545,28 @@ impl<'a> Machine<'a> {
                 }
                 OP_BRANCH => ins[1],
                 OP_BRANCH_CONDITIONAL => ins[if v(1).int() != 0 { 2 } else { 3 }],
+                OP_SWITCH => {
+                    let case = ins[3..]
+                        .chunks_exact(2)
+                        .find(|c| u64::from(c[0]) == v(1).int());
+                    case.map_or(ins[2], |c| c[1])
+                }
                 OP_RETURN => return Scalar(0),
                 OP_RETURN_VALUE => return v(1).clone(),
                 OP_STORE => {
-                    let Path { var, path } = self.pointer(ins[1]) else {
-                        panic!("a store to a buffer")
-                    };
-                    *self.variables.get_mut(&var).unwrap().at(&path) = v(2).clone();
+                    let (p, v) = (self.pointer(ins[1]), v(2).clone());
+                    if self.is_shared(&p) {
+                        self.effect(OP_STORE, vec![self.named(p.clone()), v.clone()]);
+                    }
+                    self.store(p, v);
                     continue;
                 }
+                op @ (OP_CONTROL_BARRIER | OP_MEMORY_BARRIER | OP_IMAGE_WRITE) => {
+                    let given = self.given(ins);
+                    self.effect(op, given);
+                    continue;
+                }
+                OP_NO_LINE => continue,
                 op => {
                     let r = self.result(op, ins);
                     self.values.insert(ins[2], r);
@@ -401,7 +575,7 @@ impl<'a> Machine<'a> {
             };
             i = self.def[&jump];
         }
-        panic!("no end");
+        Scalar(0)
     }
 
     fn result(&mut self, op: u32, ins: &[u32]) -> Value {
@@ -431,14 +605,55 @@ impl<'a> Machine<'a> {
                 at: v(3).int(),
                 ty: self.ins(ins[1])[3],
             },
-            OP_LOAD => match self.pointer(ins[3]) {
-                Byte { var, at, ty } if !matches!(self.ins(ty)[0] & 0xffff, 25 | 27) => {
-                    self.read(var, at, ty)
+            OP_LOAD => {
+                let p = self.pointer(ins[3]);
+                self.load(p)
+            }
+            // an atomic
+            227 | 229 | 230 | 234..=242 => {
+                let given = self.given(ins);
+                self.effect(op, given);
+                let p = self.pointer(ins[3]);
+                let old = self.load(p.clone());
+                if op != 227 {
+                    let y = self.values[&ins[if op == 230 { 7 } else { 6 }]].int() as u32;
+                    let x = old.int() as u32;
+                    let new = match op {
+                        229 => y,
+                        230 if u64::from(x) == self.values[&ins[8]].int() => y,
+                        230 => x,
+                        234 => x.wrapping_add(y),
+                        235 => x.wrapping_sub(y),
+                        236 => (x as i32).min(y as i32) as u32,
+                        237 => x.min(y),
+                        238 => (x as i32).max(y as i32) as u32,
+                        239 => x.max(y),
+                        240 => x & y,
+                        241 => x | y,
+                        _ => x ^ y,
+                    };
+                    self.store(p, Scalar(new.into()));
                 }
-                Byte { var, .. } => Scalar(var.into()), // (an image)
-                Path { var, path } => self.variables.get_mut(&var).unwrap().at(&path).clone(),
-                p => panic!("a load of {p:?}"),
-            },
+                old
+            }
+            // between the invocations of a subgroup, of which this is the only one
+            333..=366 => {
+                let given = self.given(ins);
+                self.effect(op, given);
+                let v = |k: usize| self.values[&ins[k]].clone();
+                match op {
+                    333 | 336 => Scalar(1),
+                    339 => {
+                        let own = v(4).int() << (self.lane % 32);
+                        let word = |k: u64| if k == self.lane / 32 { own } else { 0 };
+                        Parts((0..4).map(|k| Scalar(word(k))).collect())
+                    }
+                    334 | 335 | 337 | 338 | 345..=348 => v(4),
+                    349..=364 => v(5),
+                    op => panic!("operation {op}"),
+                }
+            }
+            OP_UNDEF => self.filled(ins[1], &mut || 0),
             OP_COMPOSITE_CONSTRUCT => {
                 let vector = self.ins(ins[1])[0] & 0xffff == OP_TYPE_VECTOR;
                 Parts(
@@ -461,7 +676,8 @@ impl<'a> Machine<'a> {
             }
             78 => {
                 let mut to = v(3).clone();
-                *to.at(&[v(5).int() as usize]) = v(4).clone();
+                let n = to.parts().len();
+                *to.at(&[v(5).int() as usize % n]) = v(4).clone();
                 to
             }
             79 => {
@@ -471,6 +687,9 @@ impl<'a> Machine<'a> {
             OP_BITCAST | OP_COPY_OBJECT => match (v(3), &self.ins(ins[1])[..3]) {
                 (Parts(p), [t, _, 64]) if t & 0xffff == OP_TYPE_INT => {
                     Scalar(p[0].int() | p[1].int() << 32)
+                }
+                (Scalar(x), [t, _, 2]) if t & 0xffff == OP_TYPE_VECTOR => {
+                    Parts(vec![Scalar(x & 0xffff_ffff), Scalar(x >> 32)])
                 }
                 (v, _) => v.clone(),
             },
@@ -482,22 +701,43 @@ impl<'a> Machine<'a> {
                 ),
                 c => v(if c.int() != 0 { 4 } else { 5 }).clone(),
             },
+            OP_S_MUL_EXTENDED => {
+                let r = i64::from(v(3).int() as i32) * i64::from(v(4).int() as i32);
+                Parts(vec![Scalar(r as u64 & 0xffff_ffff), Scalar(r as u64 >> 32)])
+            }
+            149 | 150 if matches!(v(3), Scalar(_)) => {
+                let (x, y) = (v(3).int() as u32, v(4).int() as u32);
+                let (r, c) = match op {
+                    150 => x.overflowing_sub(y),
+                    _ => x.overflowing_add(y),
+                };
+                Parts(vec![Scalar(r.into()), Scalar(c.into())])
+            }
+            148 => {
+                let dot = |s, (a, b): (&Value, &Value)| {
+                    s + f32::from_bits(a.int() as u32) * f32::from_bits(b.int() as u32)
+                };
+                let of = v(3).parts().iter().zip(v(4).parts());
+                Scalar(float(of.fold(0.0, dot)).into())
+            }
+            OP_ANY => Scalar(v(3).parts().iter().any(|v| v.int() != 0).into()),
+            155 => Scalar(v(3).parts().iter().all(|v| v.int() != 0).into()),
             OP_U_MUL_EXTENDED => {
                 let r = v(3).int() * v(4).int();
                 Parts(vec![Scalar(r & 0xffff_ffff), Scalar(r >> 32)])
             }
-            88 => {
-                // a sample: any four numbers that hang on what was asked
-                let mut r = Rng(ins[3..5].iter().fold(self.world.seed, |s, x| {
-                    format!("{:?}", self.values[x])
-                        .bytes()
-                        .fold(s, |s, b| mix(s ^ u64::from(b)))
-                }));
-                Parts(
-                    (0..4)
-                        .map(|_| Scalar((r.below(256) as f32 / 32.0).to_bits().into()))
-                        .collect(),
-                )
+            // an image: any numbers that hang on what was asked, and on what was done before
+            OP_SAMPLED_IMAGE | OP_IMAGE_SAMPLE_EXPLICIT_LOD..=OP_IMAGE_QUERY_SIZE => {
+                let given = format!("{op} {:?} {}", self.given(ins), self.effects.len());
+                let seed = (given.bytes()).fold(self.world.seed, |s, b| mix(s ^ u64::from(b)));
+                let mut r = Rng(seed);
+                self.filled(ins[1], &mut || {
+                    (r.below(256) as f32 / 32.0).to_bits().into()
+                })
+            }
+            OP_VECTOR_EXTRACT_DYNAMIC => {
+                let v3 = v(3).parts();
+                v3[v(4).int() as usize % v3.len()].clone()
             }
             OP_EXT_INST => self.each(ins, 5, |a| glsl(ins[4], a)),
             _ => self.each(ins, 3, |a| scalar(op, a)),
@@ -558,11 +798,17 @@ fn scalar(op: u32, a: &[u32]) -> u32 {
         OP_IADD => x.wrapping_add(y),
         OP_I_SUB => x.wrapping_sub(y),
         OP_I_MUL => x.wrapping_mul(y),
+        // (a 16 bit float and back)
+        120 => float((f(0) * 16.0).round_ties_even() / 16.0),
+        126 => x.wrapping_neg(),
         127 => float(-f(0)),
         129 => float(f(0) + f(1)),
         131 => float(f(0) - f(1)),
         133 => float(f(0) * f(1)),
+        134 => x.checked_div(y).unwrap_or(0),
+        135 => (x as i32).checked_div(y as i32).unwrap_or(0) as u32,
         136 => float(f(0) / f(1)),
+        137 => x.checked_rem(y).unwrap_or(0),
         156 => f(0).is_nan().into(),
         OP_LOGICAL_OR | OP_BITWISE_OR => x | y,
         OP_LOGICAL_AND | OP_BITWISE_AND => x & y,
@@ -574,6 +820,17 @@ fn scalar(op: u32, a: &[u32]) -> u32 {
         OP_U_GREATER_THAN => (x > y).into(),
         OP_U_LESS_THAN => (x < y).into(),
         OP_U_LESS_THAN_EQUAL => (x <= y).into(),
+        165 => (x != y).into(),
+        164 => (x == y).into(),
+        174 => (x >= y).into(),
+        177 => ((x as i32) < y as i32).into(),
+        188 => (f(0) <= f(1)).into(),
+        204 => x.reverse_bits(),
+        205 => x.count_ones(),
+        201 => {
+            let mask = mask(a[3]).wrapping_shl(a[2]);
+            (x & !mask) | (y.wrapping_shl(a[2]) & mask)
+        }
         173 => (x as i32 > y as i32).into(),
         175 => (x as i32 >= y as i32).into(),
         179 => (x as i32 <= y as i32).into(),
@@ -608,6 +865,20 @@ fn glsl(op: u32, a: &[u32]) -> u32 {
         30 => f(0).log2(),
         31 => f(0).sqrt(),
         32 => 1.0 / f(0).sqrt(),
+        5 => return (a[0] as i32).wrapping_abs() as u32,
+        10 => f(0) - f(0).floor(),
+        26 => f(0).powf(f(1)),
+        37 => f(0).min(f(1)),
+        40 => f(0).max(f(1)),
+        43 => f(0).max(f(1)).min(f(2)),
+        44 => return a[0].max(a[1]).min(a[2]),
+        45 => return (a[0] as i32).max(a[1] as i32).min(a[2] as i32) as u32,
+        73 => return if a[0] == 0 { !0 } else { a[0].trailing_zeros() },
+        74 => {
+            let x = if (a[0] as i32) < 0 { !a[0] } else { a[0] };
+            return 31u32.wrapping_sub(x.leading_zeros());
+        }
+        75 => return 31u32.wrapping_sub(a[0].leading_zeros()),
         38 => return a[0].min(a[1]),
         39 => return (a[0] as i32).min(a[1] as i32) as u32,
         41 => return a[0].max(a[1]),
@@ -635,6 +906,7 @@ fn same(old: &[u32], new: &[u32], world: &World, table: u32, inputs: u64) -> Too
         Machine::run(old, world, table, inputs),
         Machine::run(new, world, table, inputs),
     );
+    assert!(!a.is_cut() && !b.is_cut(), "no end");
     for (&id, v) in &a.variables {
         if a.w[a.def[&id] + 3] == SC_OUTPUT {
             assert_eq!(
@@ -657,11 +929,12 @@ fn same(old: &[u32], new: &[u32], world: &World, table: u32, inputs: u64) -> Too
 /// The words of `text`, a line an instruction (`x = IAdd uint a b`): `#5` is an unsigned constant, `$5` a signed one, `5` a
 /// literal, anything else a name.
 fn assemble(text: &str) -> Vec<u32> {
-    const OPS: [(&str, u32); 49] = [
+    const OPS: [(&str, u32); 52] = [
         ("Extension", 10),
         ("Capability", 17),
         ("MemoryModel", 14),
         ("EntryPoint", OP_ENTRY_POINT),
+        ("ExecutionMode", OP_EXECUTION_MODE),
         ("TypeVoid", OP_TYPE_VOID),
         ("TypeBool", OP_TYPE_BOOL),
         ("TypeInt", OP_TYPE_INT),
@@ -707,6 +980,8 @@ fn assemble(text: &str) -> Vec<u32> {
         ("BitwiseAnd", OP_BITWISE_AND),
         ("Phi", OP_PHI),
         ("LoopMerge", OP_LOOP_MERGE),
+        ("ControlBarrier", OP_CONTROL_BARRIER),
+        ("AtomicIAdd", 234),
     ];
     const FLOW: [(&str, u32); 6] = [
         ("SelectionMerge", OP_SELECTION_MERGE),
@@ -799,7 +1074,7 @@ fn in_row(x: &str, row: &str, lo: &str, hi: &str, from: bool, to: bool) -> Strin
 }
 
 /// `x_lo`, `x_hi` = `lo`, `hi` + `b_lo`, `b_hi`.
-fn add(x: &str, [lo, hi, b_lo, b_hi]: [&str; 4]) -> String {
+pub(super) fn add(x: &str, [lo, hi, b_lo, b_hi]: [&str; 4]) -> String {
     format!(
         "{x}_lo = IAdd uint {lo} {b_lo}\n{x}_h = IAdd uint {hi} {b_hi}\n{x}_c = ULessThan bool {x}_lo {lo}
          {x}_d = Select uint {x}_c #1 #0\n{x}_hi = IAdd uint {x}_h {x}_d\n"
@@ -936,7 +1211,7 @@ pub(in crate::module) fn shader(branch: bool) -> Vec<u32> {
 }
 
 /// `pointer + x * 16`, a record's address.
-fn record(name: &str, pointer: &str, x: &str) -> String {
+pub(super) fn record(name: &str, pointer: &str, x: &str) -> String {
     format!(
         "{name}_m = IMul uint {x} #16\n{name}_e = UMulExtended pair {x} #16\n{name}_mh = CompositeExtract uint {name}_e 1\n"
     ) + &add(
@@ -951,7 +1226,7 @@ fn record(name: &str, pointer: &str, x: &str) -> String {
 }
 
 /// The call of `f` for what is `c` bytes behind `at`.
-fn read(name: &str, at: &str, c: u32, f: &str) -> String {
+pub(super) fn read(name: &str, at: &str, c: u32, f: &str) -> String {
     let ty = if f == "wide" { "int" } else { "uvec4" };
     add(
         &format!("{name}_o"),
@@ -966,57 +1241,71 @@ fn read(name: &str, at: &str, c: u32, f: &str) -> String {
     )
 }
 
-/// [`shader`] with `more` at the end of its first block.
-fn shader_with(branch: bool, more: &str) -> Vec<u32> {
-    let mut t = "Capability 1\nCapability 11\nCapability 5347
+/// A module with the pools' table, the buffer `numbers`, two inputs and the two lookup helpers. `entry`: its entry point.
+pub(super) fn module(entry: &str, decorations: &str, variables: &str, main: &str) -> Vec<u32> {
+    let mut t = format!(
+        "Capability 1\nCapability 11\nCapability 5347
          Extension 1599492179 1599227979 1937336432 1818321769 1869902687 1701273970 1718968927 7497062
-MemoryModel 5348 1\nEntryPoint 0 main 1852399981 0 in0 in1 position out0 out1 out2\nDecorate array 6 4\nDecorate rows 6 16
+         MemoryModel 5348 1\n{entry}Decorate array 6 4\nDecorate rows 6 16
          Decorate block 2\nDecorate table 34 0\nDecorate table 33 0
-         Decorate numbers 34 0\nDecorate numbers 33 1\nDecorate in0 30 0\nDecorate in1 30 1\nDecorate out0 30 0
-         Decorate out1 30 1\nDecorate out2 30 2\nMemberDecorate block 0 35 0\nDecorate uniforms 2\nMemberDecorate uniforms 0 35 0
-         Decorate position 11 0\nDecorate p_mul 42
+         Decorate numbers 34 0\nDecorate numbers 33 1\nDecorate in0 30 0\nDecorate in1 30 1\n{decorations}
+         MemberDecorate block 0 35 0\nDecorate uniforms 2\nMemberDecorate uniforms 0 35 0
          void = TypeVoid\nbool = TypeBool\nuint = TypeInt 32 0\nint = TypeInt 32 1\nulong = TypeInt 64 0
          float = TypeFloat 32\nuvec2 = TypeVector uint 2\nuvec4 = TypeVector uint 4\nvec4 = TypeVector float 4
          array = TypeRuntimeArray uint\nblock = TypeStruct array\nrows = TypeArray vec4 #64\nuniforms = TypeStruct rows
          three = TypeArray uint #3\npair = TypeStruct uint uint
          uniform_block = TypePointer 2 block\nuniform_uniforms = TypePointer 2 uniforms\nuniform_uint = TypePointer 2 uint
          uniform_vec4 = TypePointer 2 vec4\nprivate_uint = TypePointer 6 uint\nprivate_three = TypePointer 6 three
-         function_int = TypePointer 7 int\ninput_uvec4 = TypePointer 1 uvec4\noutput_uvec4 = TypePointer 3 uvec4
-         output_vec4 = TypePointer 3 vec4\nphysical_uint = TypePointer 5349 uint\nphysical_uvec4 = TypePointer 5349 uvec4
+         function_int = TypePointer 7 int\ninput_uvec4 = TypePointer 1 uvec4
+         physical_uint = TypePointer 5349 uint\nphysical_uvec4 = TypePointer 5349 uvec4
          fn_void = TypeFunction void\nfn_wide = TypeFunction int int int\nfn_run = TypeFunction uvec4 int int
          zeros = ConstantNull uvec4\nfalse = ConstantFalse bool
          table = Variable uniform_block 2\nnumbers = Variable uniform_uniforms 2\nin0 = Variable input_uvec4 1
-         in1 = Variable input_uvec4 1\nposition = Variable output_vec4 3\nout0 = Variable output_uvec4 3
-         out1 = Variable output_uvec4 3\nout2 = Variable output_uvec4 3\nlast = Variable private_uint 6 #0
+         in1 = Variable input_uvec4 1\n{variables}last = Variable private_uint 6 #0
          rest = Variable private_three 6\n"
-        .to_owned();
+    );
     for k in 0..6 {
         t += &format!("kept{k} = Variable private_uint 6 #0\n");
     }
-    t += "main = Function void 0 fn_void\nm_0 = Label\nm_var = Variable function_int 7\nStore m_var $7
-         v0 = Load uvec4 in0\nv1 = Load uvec4 in1\nv0f = Bitcast vec4 v0\np_mul = FMul vec4 v0f v0f\nStore position p_mul
-         x0 = CompositeExtract uint v0 0\nx1 = CompositeExtract uint v0 1\nx2 = CompositeExtract uint v1 0\n";
-    // three pointers of the uniform buffer
-    for k in 0..3 {
-        t += &format!(
+    assemble(&(t + main + &wide_helper() + &run_helper_text()))
+}
+
+/// Three pointers of the uniform buffer.
+pub(super) fn pointers() -> String {
+    (0..3).fold(String::new(), |t, k| {
+        t + &format!(
             "u{k}_p = AccessChain uniform_vec4 numbers $0 ${k}\nu{k}_v = Load vec4 u{k}_p
              u{k}_0 = CompositeExtract float u{k}_v 0\nu{k}_1 = CompositeExtract float u{k}_v 1
              u{k}_lo = Bitcast uint u{k}_0\nu{k}_hi = Bitcast uint u{k}_1\n"
-        );
-    }
-    let after = |name: &str| {
-        (0..3).fold(String::new(), |t, k| {
-            t + &format!("{name}_q{k} = AccessChain private_uint rest ${k}\n{name}_r{k} = Load uint {name}_q{k}\n")
-        }) + &format!("{name}_u = Bitcast uint {name}\n{name}_all = CompositeConstruct uvec4 {name}_u {name}_r0 {name}_r1 {name}_r2\n")
-    };
+        )
+    })
+}
+
+/// All four words of the `wide` read `name`, as `name_all`.
+pub(super) fn rest_of(name: &str) -> String {
+    (0..3).fold(String::new(), |t, k| {
+        t + &format!("{name}_q{k} = AccessChain private_uint rest ${k}\n{name}_r{k} = Load uint {name}_q{k}\n")
+    }) + &format!("{name}_u = Bitcast uint {name}\n{name}_all = CompositeConstruct uvec4 {name}_u {name}_r0 {name}_r1 {name}_r2\n")
+}
+
+/// [`shader`] with `more` at the end of its first block.
+fn shader_with(branch: bool, more: &str) -> Vec<u32> {
+    let mut t = "main = Function void 0 fn_void\nm_0 = Label\nm_var = Variable function_int 7\nStore m_var $7
+         v0 = Load uvec4 in0\nv1 = Load uvec4 in1\nv0f = Bitcast vec4 v0\np_mul = FMul vec4 v0f v0f\nStore position p_mul
+         x0 = CompositeExtract uint v0 0\nx1 = CompositeExtract uint v0 1\nx2 = CompositeExtract uint v1 0\n"
+        .to_owned();
+    t += &pointers();
     t += &record("a", "u0", "x0");
-    t += &(read("a0", "a", 0, "wide") + &after("a0") + &read("a1", "a", 16, "wide") + &after("a1"));
-    t += &(read("a2", "a", 36, "wide") + &after("a2") + &read("a3", "a", 40, "run3"));
+    t += &(read("a0", "a", 0, "wide")
+        + &rest_of("a0")
+        + &read("a1", "a", 16, "wide")
+        + &rest_of("a1"));
+    t += &(read("a2", "a", 36, "wide") + &rest_of("a2") + &read("a3", "a", 40, "run3"));
     t += "x3 = CompositeExtract uint a0_all 2\nx4 = IAdd uint x3 #3\n"; // an index from memory
     t += &record("b", "u1", "x4");
     t +=
         &(read("b0", "b", 0, "run3") + &read("b1", "b", 16, "run3") + &read("b2", "b", 32, "wide"));
-    t += &after("b2");
+    t += &rest_of("b2");
     t += "s0 = IAdd uvec4 a0_all a1_all\ns1 = IAdd uvec4 a2_all a3\ns2 = IAdd uvec4 s0 s1
          t0 = IAdd uvec4 b0 b1\nt1 = IAdd uvec4 t0 b2_all\nt2 = IAdd uvec4 s2 t1
          t3 = CompositeConstruct uvec4 a1_r0 b2_r1 b2_r2 x1\nStore out1 t3\n";
@@ -1026,7 +1315,7 @@ MemoryModel 5348 1\nEntryPoint 0 main 1852399981 0 in0 in1 position out0 out1 ou
              BranchConditional is m_1 m_2\nm_1 = Label\n";
     }
     t += &record("c", "u2", "x2");
-    t += &(read("c0", "c", 0, "wide") + &after("c0") + &read("c1", "c", 64, "run3"));
+    t += &(read("c0", "c", 0, "wide") + &rest_of("c0") + &read("c1", "c", 64, "run3"));
     t += "c2 = IAdd uvec4 c0_all c1\nc3 = CompositeExtract uint c2 3\nc4 = Bitcast int c3\nStore m_var c4\n";
     if branch {
         t += "Branch m_2\nm_2 = Label\nc5 = Phi uvec4 zeros m_0 c2 m_1\n";
@@ -1035,7 +1324,13 @@ MemoryModel 5348 1\nEntryPoint 0 main 1852399981 0 in0 in1 position out0 out1 ou
     }
     t += "c6 = Load int m_var\nc7 = Bitcast uint c6\nc8 = CompositeConstruct uvec4 c7 c7 x1 x2\nc9 = IAdd uvec4 c5 t2
          Store out0 c9\nStore out2 c8\nReturn\nFunctionEnd\n";
-    assemble(&(t + &wide_helper() + &run_helper_text()))
+    module(
+        "EntryPoint 0 main 1852399981 0 in0 in1 position out0 out1 out2\n",
+        "Decorate out0 30 0\nDecorate out1 30 1\nDecorate out2 30 2\nDecorate position 11 0\nDecorate p_mul 42\n",
+        "output_uvec4 = TypePointer 3 uvec4\noutput_vec4 = TypePointer 3 vec4\nposition = Variable output_vec4 3
+         out0 = Variable output_uvec4 3\nout1 = Variable output_uvec4 3\nout2 = Variable output_uvec4 3\n",
+        &t,
+    )
 }
 
 #[test]
@@ -1103,7 +1398,7 @@ fn a_shader_with_a_loop_is_left_alone() {
 }
 
 /// The variable with the pools: the first buffer a helper reads.
-fn table_of(w: &[u32]) -> u32 {
+pub(super) fn table_of(w: &[u32]) -> u32 {
     let (mut i, mut entry, mut inside, mut buffers) = (5, 0, false, Vec::new());
     while i < w.len() {
         let ins = &w[i..i + (w[i] >> 16) as usize];

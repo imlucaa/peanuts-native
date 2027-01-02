@@ -8,9 +8,9 @@
 //! - The hint in entry `c & 8191` names the entry that holds the whole 2 MiB chunk `c`, tagged with it (`c << 13 | entry`);
 //!   0: none, so a missing or colliding one searches. The chunks that map to entry 0 (8192, 16384, ...) get none: written there,
 //!   a hint overwrote the sink's low word.
-//! - With `DM_VK_RAWLOAD_BASE` word 7 of entry `c & 8191` names, tagged the same way, the entry that holds the largest part of
-//!   a chunk `c` that none holds whole. Only a reader that compares the address with that entry's range may use it, as rt-pso's
-//!   `module/rawload/based.rs` does; the helper does not read the word. Else it is 0.
+//! - With `DM_VK_RAWLOAD_BASE=2` or `DM_VK_RAWLOAD_BLOCK=1` word 7 of entry `c & 8191` names, tagged the same way, the entry
+//!   that holds the largest part of a chunk `c` that none holds whole. Only a reader that compares the address with that entry's
+//!   range may use it, as rt-pso's `module/rawload/based.rs` does; the helper does not read the word. Else it is 0.
 //! - The sink is 8 KiB aligned, so its low word, read as a hint for those chunks, names entry 0, which the helper takes as none.
 
 use std::ops::Range;
@@ -141,7 +141,9 @@ pub unsafe extern "C" fn pn_mem_gmem_table(
     // SAFETY: the caller's contract; an entry is bytes, so any address is aligned for it.
     let table = unsafe { std::slice::from_raw_parts_mut(table.cast(), PN_MEM_GMEM_ENTRIES) };
     let chunks = lo.iter().zip(hi).zip(bda);
-    static PARTS: LazyLock<bool> = LazyLock::new(|| rt_config::rawload_base_mode() == 2);
+    static PARTS: LazyLock<bool> = LazyLock::new(|| {
+        rt_config::rawload_base_mode() == 2 || rt_config::rawload_block_env()
+    });
     let chunks = chunks.map(|((&lo, &hi), &bda)| (lo, hi, bda));
     fill(table, sink, chunks, *PARTS);
 }

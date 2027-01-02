@@ -95,6 +95,8 @@ pub struct Host {
     pub rawload_base: bool,
     /// `DM_VK_RAWLOAD_BASE` mode (`0` = off, `1` = constant-offset hoist, `2` = batched pointer checks).
     pub rawload_base_mode: u32,
+    /// `DM_VK_RAWLOAD_BLOCK` (opt-in, default off: batched pointer checks per basic-block stretch).
+    pub rawload_block: bool,
 }
 
 // SAFETY: the pointers of `c` are read in `new` and never again; its functions may be called from any thread.
@@ -130,6 +132,7 @@ impl Host {
             ubo_rows_mode: rt_config::ubo_rows_mode(),
             rawload_base: rt_config::rawload_base_env(),
             rawload_base_mode: rt_config::rawload_base_mode(),
+            rawload_block: rt_config::rawload_block_env(),
         }
     }
 

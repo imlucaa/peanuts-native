@@ -129,3 +129,27 @@ pub unsafe extern "C" fn pn_pso_memu_cs(
         )
     }
 }
+
+#[cfg(test)]
+pub(crate) fn spirv_val_with(words: &[u32], env: &str, more: &[&str]) {
+    use std::sync::atomic::{AtomicU64, Ordering};
+    static SEQ: AtomicU64 = AtomicU64::new(0);
+    let n = SEQ.fetch_add(1, Ordering::Relaxed);
+    let path = std::env::temp_dir().join(format!("pn-rb-{}-{n}.spv", std::process::id()));
+    let bytes: Vec<u8> = words.iter().flat_map(|w| w.to_le_bytes()).collect();
+    std::fs::write(&path, &bytes).expect("write temp spirv");
+    let out = std::process::Command::new("spirv-val")
+        .args(["--target-env", env])
+        .args(more)
+        .arg(&path)
+        .output();
+    let _ = std::fs::remove_file(&path);
+    if let Ok(out) = out {
+        if !out.status.success() {
+            panic!(
+                "spirv-val failed:\n{}",
+                String::from_utf8_lossy(&out.stderr)
+            );
+        }
+    }
+}

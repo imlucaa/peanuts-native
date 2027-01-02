@@ -28,6 +28,11 @@
 use super::*;
 use std::collections::BTreeMap;
 
+mod block;
+#[cfg(test)]
+pub(in crate::module) use block::tests::compute_shader as compute_raw_load_shader;
+pub(crate) use block::{Blocks, block_raw_loads};
+
 const OP_U_MUL_EXTENDED: u32 = 151;
 const OP_IS_TYPE_OR_CONST: std::ops::RangeInclusive<u32> = OP_TYPE_VOID..=OP_VARIABLE;
 /// The stride of a record: a 16-byte word.
@@ -52,6 +57,17 @@ enum Helper {
     Wide(WideHelper),
     /// `uvec4 F(lo, hi)`: this many words in a row, the rest 0.
     Run(u32),
+}
+
+impl Helper {
+    /// How far behind the address the last byte is that has to be in the pool: a 16-byte read is made when its first byte
+    /// is in it, a run when its last word is too.
+    fn reach(&self) -> u64 {
+        match self {
+            Helper::Wide(_) => 0,
+            Helper::Run(n) => 4 * u64::from(n - 1),
+        }
+    }
 }
 
 /// An address as `pointer + x * 16 + offset`, in 64 bits.
@@ -290,6 +306,24 @@ fn run_helper(m: &ModView<'_>, ids: &mut Ids, start: usize, end: usize) -> Optio
         .filter(|_| zero != 0)
 }
 
+/// Whether a load through an address in the function is volatile: the reads written here are not, and a loop that waits for
+/// another workgroup's store would never see it.
+fn reads_volatile(m: &ModView<'_>, start: usize, end: usize) -> bool {
+    let mut i = start;
+    while i < end {
+        let ins = m.insn(i);
+        if ins[0] & 0xffff == OP_LOAD
+            && ins.len() > 4
+            && ins[4] & 1 != 0
+            && m.op(m.root(ins[3])) == OP_CONVERT_U_TO_PTR
+        {
+            return true;
+        }
+        i += ins.len();
+    }
+    false
+}
+
 /// Writes instructions with new ids.
 struct Out {
     w: Vec<u32>,
@@ -526,6 +560,65 @@ impl Shared {
         o.put(OP_STORE, &[self.failed, failed]);
         (records, x)
     }
+
+    /// Writes what the call `ty result = helper(..)` gives, read at `offset` from record `x` behind `records`.
+    fn read(
+        &mut self,
+        o: &mut Out,
+        helper: &Helper,
+        (records, x, offset): (u32, u32, u64),
+        ty: u32,
+        result: u32,
+    ) {
+        // word k of the read
+        let zero = self.number(o, 0);
+        let at = |s: &mut Self, o: &mut Out, k: u32| {
+            let at = offset as u32 + 4 * k;
+            let index = s.number(o, at / RECORD);
+            (o.get(OP_IADD, s.u32_, &[x, index]), at % RECORD / 4)
+        };
+        let one = |s: &mut Self, o: &mut Out, k: u32| {
+            let (index, part) = at(s, o, k);
+            let part = s.number(o, part);
+            let p = o.get(OP_ACCESS_CHAIN, s.word, &[records, zero, index, part]);
+            o.get(OP_LOAD, s.u32_, &[p, 2, 4]) // Aligned 4
+        };
+        match helper {
+            Helper::Wide(h) => {
+                let v: [u32; 4] = if offset % u64::from(RECORD) == 0 {
+                    let (index, _) = at(self, o, 0);
+                    let p = o.get(OP_ACCESS_CHAIN, self.record, &[records, zero, index]);
+                    let v = o.get(OP_LOAD, self.v4, &[p, 2, 4]);
+                    std::array::from_fn(|k| o.get(OP_COMPOSITE_EXTRACT, self.u32_, &[v, k as u32]))
+                } else {
+                    std::array::from_fn(|k| one(self, o, k as u32))
+                };
+                for t in &h.stores[..h.n_stores] {
+                    let p = o.get(OP_ACCESS_CHAIN, t.ptr_ty, &[h.priv_arr, t.idx_const]);
+                    o.put(OP_STORE, &[p, v[t.comp as usize]]);
+                }
+                let op = if h.ret_ty == self.u32_ {
+                    OP_COPY_OBJECT
+                } else {
+                    OP_BITCAST
+                };
+                o.put(op, &[ty, result, v[h.ret_comp as usize]]);
+            }
+            Helper::Run(n) => {
+                let v: [u32; 4] = std::array::from_fn(|k| {
+                    if (k as u32) < *n {
+                        one(self, o, k as u32)
+                    } else {
+                        zero
+                    }
+                });
+                o.put(
+                    OP_COMPOSITE_CONSTRUCT,
+                    &[ty, result, v[0], v[1], v[2], v[3]],
+                );
+            }
+        }
+    }
 }
 
 /// `main` and what it does, as far as the pass has to know.
@@ -697,9 +790,185 @@ fn read_main(
     })
 }
 
-/// The vertex module `words` with its raw global loads checked a pointer at a time; `None`: nothing to do, or not of the
-/// form, which leaves the module as it is.
-pub(crate) fn based_raw_loads(words: &[u32]) -> Option<Based> {
+/// What a rewritten module gets before its functions.
+struct Added {
+    globals: Out,
+    variables: Out,
+    array: u32,
+    block: u32,
+    /// The type of [`Shared::search_function`].
+    search_type: u32,
+}
+
+impl Added {
+    /// The types and variables the new code of `m` needs. `None`: `m` lacks one the helpers of a translator use.
+    fn new(m: &ModView<'_>, table: u32, table_ptr: u32, o: &mut Out) -> Option<(Self, Shared)> {
+        let find = |op: u32, operands: &[u32]| {
+            let mut i = 5;
+            while i < m.first_fn {
+                let ins = m.insn(i);
+                if ins[0] & 0xffff == op && ins[2..] == *operands {
+                    return Some(ins[1]);
+                }
+                i += ins.len();
+            }
+            None
+        };
+        let u32_ = m.pointee(table_ptr, m.global_var_sc(table)?);
+        if !m.is_u32(u32_) {
+            return None;
+        }
+        let mut bool_ = 0;
+        let mut i = 5;
+        while i < m.first_fn {
+            if m.w[i] & 0xffff == OP_TYPE_BOOL {
+                bool_ = m.w[i + 1];
+            }
+            i += m.insn(i).len();
+        }
+        let (v2, v4, u64_) = (
+            find(OP_TYPE_VECTOR, &[u32_, 2])?,
+            find(OP_TYPE_VECTOR, &[u32_, 4])?,
+            find(OP_TYPE_INT, &[64, 0])?,
+        );
+        if bool_ == 0 {
+            return None;
+        }
+        let mut globals = Out {
+            w: Vec::new(),
+            next: 0,
+        };
+        let [array, block, records, record, word, private] = [(); 6].map(|()| o.id());
+        globals.put(OP_TYPE_RUNTIME_ARRAY, &[array, v4]);
+        globals.put(OP_TYPE_STRUCT, &[block, array]);
+        for (id, class, of) in [
+            (records, SC_PHYSICAL_STORAGE_BUFFER, block),
+            (record, SC_PHYSICAL_STORAGE_BUFFER, v4),
+            (word, SC_PHYSICAL_STORAGE_BUFFER, u32_),
+            (private, SC_PRIVATE, u32_),
+        ] {
+            globals.put(OP_TYPE_POINTER, &[id, class, of]);
+        }
+        let search_type = find(OP_TYPE_FUNCTION, &[v4, u32_, u32_]).unwrap_or_else(|| {
+            let id = o.id();
+            globals.put(OP_TYPE_FUNCTION, &[id, v4, u32_, u32_]);
+            id
+        });
+        let mut s = Shared {
+            bool_,
+            u32_,
+            v2,
+            v4,
+            u64_,
+            table,
+            table_ptr,
+            records,
+            record,
+            word,
+            kept: [(); 6].map(|()| o.id()),
+            failed: 0,
+            numbers: BTreeMap::new(),
+        };
+        // an empty pool at first: no address is in it
+        let zero = s.number(o, 0);
+        let mut variables = Out {
+            w: Vec::new(),
+            next: 0,
+        };
+        for v in s.kept {
+            variables.put(OP_VARIABLE, &[private, v, SC_PRIVATE, zero]);
+        }
+        let added = Added {
+            globals,
+            variables,
+            array,
+            block,
+            search_type,
+        };
+        Some((added, s))
+    }
+
+    /// Writes all of `m` before its functions. `entry`: the entry point and the function that takes its place; `copies`
+    /// gives the ids made from one, which are decorated as it is; `more`: Private variables beside the shared ones.
+    fn head(
+        &self,
+        m: &ModView<'_>,
+        s: &Shared,
+        (entry, entry_fn): (u32, u32),
+        copies: impl Fn(u32, &mut Vec<u32>),
+        more: &[u32],
+        w: &mut Vec<u32>,
+    ) {
+        w.extend_from_slice(&m.w[..5]);
+        let (mut typed, mut of) = (false, Vec::new());
+        let mut i = 5;
+        while i < m.first_fn {
+            let ins = m.insn(i);
+            let op = ins[0] & 0xffff;
+            if !typed && OP_IS_TYPE_OR_CONST.contains(&op) {
+                typed = true;
+                for of in [
+                    &[self.array, DEC_ARRAY_STRIDE, RECORD][..],
+                    &[self.block, DEC_BLOCK],
+                ] {
+                    w.push(hdr(of.len() + 1, OP_DECORATE));
+                    w.extend_from_slice(of);
+                }
+                let member = [self.block, 0];
+                w.extend_from_slice(&[hdr(5, OP_MEMBER_DECORATE), member[0], 0, DEC_OFFSET, 0]);
+                w.extend_from_slice(&[hdr(4, OP_MEMBER_DECORATE), member[0], 0, DEC_NON_WRITABLE]);
+            }
+            let at = w.len();
+            w.extend_from_slice(ins);
+            match op {
+                OP_ENTRY_POINT => {
+                    w[at + 2] = entry_fn;
+                    if m.w[1] >= SPIRV_VERSION_1_4 {
+                        w.extend_from_slice(&s.kept);
+                        w.extend_from_slice(more);
+                        w[at] = hdr(ins.len() + s.kept.len() + more.len(), op);
+                    }
+                }
+                OP_EXECUTION_MODE | OP_EXECUTION_MODE_ID if ins[1] == entry => w[at + 1] = entry_fn,
+                OP_DECORATE | OP_DECORATE_ID | OP_DECORATE_STRING => {
+                    // the copies are decorated as what they were made from
+                    of.clear();
+                    copies(ins[1], &mut of);
+                    for &copy in &of {
+                        let at = w.len();
+                        w.extend_from_slice(ins);
+                        w[at + 1] = copy;
+                    }
+                }
+                _ => {}
+            }
+            i += ins.len();
+        }
+        w.extend_from_slice(&self.globals.w);
+        for (&c, &id) in &s.numbers {
+            w.extend_from_slice(&[hdr(4, OP_CONSTANT), s.u32_, id, c]);
+        }
+        w.extend_from_slice(&self.variables.w);
+    }
+}
+
+/// A module, its functions and the raw load helpers among them.
+struct Scan<'a> {
+    m: ModView<'a>,
+    ids: Ids,
+    entry: u32,
+    fns: Vec<(usize, usize)>,
+    helpers: BTreeMap<u32, Helper>,
+    table: u32,
+    table_ptr: u32,
+    /// Where the wide helper leaves its other words; 0: no wide helper.
+    rest: u32,
+    /// Private variables only the helpers write.
+    theirs: Vec<u32>,
+}
+
+/// Reads the module `words`, whose one entry point is of one of the `models`. `None`: no raw load helper, or not of the form.
+fn scan<'a>(words: &'a [u32], models: &[u32]) -> Option<Scan<'a>> {
     if words.len() < 5 || words[0] != SPV_MAGIC || words[3] == 0 || words[3] > 0x0040_0000 {
         return None;
     }
@@ -720,7 +989,7 @@ pub(crate) fn based_raw_loads(words: &[u32]) -> Option<Based> {
         let ins = &words[i..i + len];
         match ins[0] & 0xffff {
             OP_ENTRY_POINT if len >= 4 => {
-                if ins[1] != MODEL_VERTEX || entry.replace(ins[2]).is_some() {
+                if !models.contains(&ins[1]) || entry.replace(ins[2]).is_some() {
                     return None;
                 }
             }
@@ -750,7 +1019,7 @@ pub(crate) fn based_raw_loads(words: &[u32]) -> Option<Based> {
     let (mut table, mut table_ptr, mut rest) = (0, 0, 0);
     let mut theirs = Vec::new();
     for &(start, end) in &fns {
-        if words[start + 2] == entry {
+        if words[start + 2] == entry || reads_volatile(&m, start, end) {
             continue;
         }
         let (helper, its_table, its_ptr) = if let Some(h) = analyse_helper(&m, &mut ids, start, end)
@@ -786,12 +1055,39 @@ pub(crate) fn based_raw_loads(words: &[u32]) -> Option<Based> {
     if table == 0 {
         return None;
     }
+    Some(Scan {
+        m,
+        ids,
+        entry,
+        fns,
+        helpers,
+        table,
+        table_ptr,
+        rest,
+        theirs,
+    })
+}
+
+/// The vertex module `words` with its raw global loads checked a pointer at a time; `None`: nothing to do, or not of the
+/// form, which leaves the module as it is.
+pub(crate) fn based_raw_loads(words: &[u32]) -> Option<Based> {
+    let Scan {
+        m,
+        mut ids,
+        entry,
+        fns,
+        helpers,
+        table,
+        table_ptr,
+        rest,
+        theirs,
+    } = scan(words, &[MODEL_VERTEX])?;
     let span = *fns.iter().find(|f| words[f.0 + 2] == entry)?;
     let main = read_main(&m, &mut ids, span, &helpers, &theirs, rest)?;
 
     // the reads, by pointer and x
     let (mut pointers, mut checks, mut reads) = (Vec::new(), Vec::<Check>::new(), BTreeMap::new());
-    i = main.start;
+    let mut i = main.start;
     while i < main.end {
         let ins = m.insn(i);
         if ins[0] & 0xffff == OP_FUNCTION_CALL {
@@ -804,12 +1100,7 @@ pub(crate) fn based_raw_loads(words: &[u32]) -> Option<Based> {
                     offset: 0,
                 })
             })?;
-            // As the helper: a 16-byte read is made when its first byte is in the pool, a run when its last word is too
-            let last = address.offset
-                + match helpers[&ins[3]] {
-                    Helper::Wide(_) => 0,
-                    Helper::Run(n) => 4 * u64::from(n - 1),
-                };
+            let last = address.offset + helpers[&ins[3]].reach();
             let pointer = pointers
                 .iter()
                 .position(|&p| p == address.pointer)
@@ -842,97 +1133,19 @@ pub(crate) fn based_raw_loads(words: &[u32]) -> Option<Based> {
         w: Vec::with_capacity(words.len() * 5 / 2),
         next: words[3],
     };
-    let find = |op: u32, operands: &[u32]| {
-        let mut i = 5;
-        while i < m.first_fn {
-            let ins = m.insn(i);
-            if ins[0] & 0xffff == op && ins[2..] == *operands {
-                return Some(ins[1]);
-            }
-            i += ins.len();
-        }
-        None
-    };
-    let u32_ = m.pointee(table_ptr, m.global_var_sc(table)?);
-    if !m.is_u32(u32_) {
-        return None;
-    }
-    let mut bool_ = 0;
-    i = 5;
-    while i < m.first_fn {
-        if words[i] & 0xffff == OP_TYPE_BOOL {
-            bool_ = words[i + 1];
-        }
-        i += m.insn(i).len();
-    }
-    let (v2, v4, u64_) = (
-        find(OP_TYPE_VECTOR, &[u32_, 2])?,
-        find(OP_TYPE_VECTOR, &[u32_, 4])?,
-        find(OP_TYPE_INT, &[64, 0])?,
-    );
-    if bool_ == 0 {
-        return None;
-    }
-    let mut globals = Out {
-        w: Vec::new(),
-        next: 0,
-    };
-    let [
-        array,
-        block,
-        records,
-        record,
-        word,
-        private,
-        private_bool,
-        no,
-    ] = [(); 8].map(|()| o.id());
-    globals.put(OP_TYPE_RUNTIME_ARRAY, &[array, v4]);
-    globals.put(OP_TYPE_STRUCT, &[block, array]);
-    for (id, class, of) in [
-        (records, SC_PHYSICAL_STORAGE_BUFFER, block),
-        (record, SC_PHYSICAL_STORAGE_BUFFER, v4),
-        (word, SC_PHYSICAL_STORAGE_BUFFER, u32_),
-        (private, SC_PRIVATE, u32_),
-        (private_bool, SC_PRIVATE, bool_),
-    ] {
-        globals.put(OP_TYPE_POINTER, &[id, class, of]);
-    }
-    let search_type = find(OP_TYPE_FUNCTION, &[v4, u32_, u32_]).unwrap_or_else(|| {
-        let id = o.id();
-        globals.put(OP_TYPE_FUNCTION, &[id, v4, u32_, u32_]);
-        id
-    });
+    let (mut added, mut s) = Added::new(&m, table, table_ptr, &mut o)?;
+    let bool_ = s.bool_;
+    let [private_bool, no] = [(); 2].map(|()| o.id());
+    s.failed = o.id();
+    let globals = &mut added.globals;
+    globals.put(OP_TYPE_POINTER, &[private_bool, SC_PRIVATE, bool_]);
     globals.put(OP_CONSTANT_FALSE, &[bool_, no]);
-    let mut s = Shared {
-        bool_,
-        u32_,
-        v2,
-        v4,
-        u64_,
-        table,
-        table_ptr,
-        records,
-        record,
-        word,
-        kept: [(); 6].map(|()| o.id()),
-        failed: o.id(),
-        numbers: BTreeMap::new(),
-    };
-    // an empty pool at first: no address is in it
-    let zero = s.number(&mut o, 0);
-    let mut variables = Out {
-        w: Vec::new(),
-        next: 0,
-    };
-    for v in s.kept {
-        variables.put(OP_VARIABLE, &[private, v, SC_PRIVATE, zero]);
-    }
-    variables.put(OP_VARIABLE, &[private_bool, s.failed, SC_PRIVATE, no]);
+    let failed = [private_bool, s.failed, SC_PRIVATE, no];
+    added.variables.put(OP_VARIABLE, &failed);
 
     // the entry point: the reads, then the old main if one of them was not in its pointer's pool
     let [search_fn, reads_fn, entry_fn] = [(); 3].map(|()| o.id());
-    s.search_function(&mut o, search_fn, search_type);
+    s.search_function(&mut o, search_fn, added.search_type);
     let (void, main_type) = (words[main.start + 1], words[main.start + 4]);
     o.put(OP_FUNCTION, &[void, entry_fn, 0, main_type]);
     let [begin, again, done] = [(); 3].map(|()| o.id());
@@ -972,51 +1185,11 @@ pub(crate) fn based_raw_loads(words: &[u32]) -> Option<Based> {
 
     // ---------- Around the functions ----------
     let mut w = Vec::with_capacity(words.len() + o.w.len() + 512);
-    w.extend_from_slice(&words[..5]);
-    let mut typed = false;
-    i = 5;
-    while i < m.first_fn {
-        let ins = m.insn(i);
-        let op = ins[0] & 0xffff;
-        if !typed && OP_IS_TYPE_OR_CONST.contains(&op) {
-            typed = true;
-            for of in [&[array, DEC_ARRAY_STRIDE, RECORD][..], &[block, DEC_BLOCK]] {
-                w.push(hdr(of.len() + 1, OP_DECORATE));
-                w.extend_from_slice(of);
-            }
-            w.extend_from_slice(&[hdr(5, OP_MEMBER_DECORATE), block, 0, DEC_OFFSET, 0]);
-            w.extend_from_slice(&[hdr(4, OP_MEMBER_DECORATE), block, 0, DEC_NON_WRITABLE]);
-        }
-        let at = w.len();
-        w.extend_from_slice(ins);
-        match op {
-            OP_ENTRY_POINT => {
-                w[at + 2] = entry_fn;
-                if words[1] >= SPIRV_VERSION_1_4 {
-                    w.extend_from_slice(&s.kept);
-                    w.push(s.failed);
-                    w[at] = hdr(ins.len() + 7, op);
-                }
-            }
-            OP_EXECUTION_MODE | OP_EXECUTION_MODE_ID if ins[1] == entry => w[at + 1] = entry_fn,
-            OP_DECORATE | OP_DECORATE_ID | OP_DECORATE_STRING => {
-                // the copies are decorated as what they were made from
-                let of = [copies.get(ins[1] as usize), early.get(&ins[1])];
-                for &copy in of.into_iter().flatten().filter(|&&c| c != 0) {
-                    let at = w.len();
-                    w.extend_from_slice(ins);
-                    w[at + 1] = copy;
-                }
-            }
-            _ => {}
-        }
-        i += ins.len();
-    }
-    w.extend_from_slice(&globals.w);
-    for (&c, &id) in &s.numbers {
-        w.extend_from_slice(&[hdr(4, OP_CONSTANT), u32_, id, c]);
-    }
-    w.extend_from_slice(&variables.w);
+    let decorated = |x: u32, of: &mut Vec<u32>| {
+        let copies = [copies.get(x as usize), early.get(&x)];
+        of.extend(copies.into_iter().flatten().filter(|&&c| c != 0));
+    };
+    added.head(&m, &s, (entry, entry_fn), decorated, &[s.failed], &mut w);
     // The old main, without the outputs that are the same either way
     w.extend_from_slice(&words[m.first_fn..main.start]);
     i = main.start;
@@ -1213,55 +1386,8 @@ fn reads_function(
         let ins = m.insn(i);
         if let Some(read) = reads.get(&i) {
             let (records, x) = checked[read.check];
-            let result = new(ins[2]);
-            // word k of the read
-            let zero = s.number(o, 0);
-            let at = |s: &mut Shared, o: &mut Out, k: u32| {
-                let at = read.address.offset as u32 + 4 * k;
-                let index = s.number(o, at / RECORD);
-                (o.get(OP_IADD, s.u32_, &[x, index]), at % RECORD / 4)
-            };
-            let one = |s: &mut Shared, o: &mut Out, k: u32| {
-                let (index, part) = at(s, o, k);
-                let part = s.number(o, part);
-                let p = o.get(OP_ACCESS_CHAIN, s.word, &[records, zero, index, part]);
-                o.get(OP_LOAD, s.u32_, &[p, 2, 4]) // Aligned 4
-            };
-            match &helpers[&ins[3]] {
-                Helper::Wide(h) => {
-                    let v: [u32; 4] = if read.address.offset % u64::from(RECORD) == 0 {
-                        let (index, _) = at(s, o, 0);
-                        let p = o.get(OP_ACCESS_CHAIN, s.record, &[records, zero, index]);
-                        let v = o.get(OP_LOAD, s.v4, &[p, 2, 4]);
-                        std::array::from_fn(|k| o.get(OP_COMPOSITE_EXTRACT, s.u32_, &[v, k as u32]))
-                    } else {
-                        std::array::from_fn(|k| one(s, o, k as u32))
-                    };
-                    for t in &h.stores[..h.n_stores] {
-                        let p = o.get(OP_ACCESS_CHAIN, t.ptr_ty, &[h.priv_arr, t.idx_const]);
-                        o.put(OP_STORE, &[p, v[t.comp as usize]]);
-                    }
-                    let op = if h.ret_ty == s.u32_ {
-                        OP_COPY_OBJECT
-                    } else {
-                        OP_BITCAST
-                    };
-                    o.put(op, &[ins[1], result, v[h.ret_comp as usize]]);
-                }
-                Helper::Run(n) => {
-                    let v: [u32; 4] = std::array::from_fn(|k| {
-                        if (k as u32) < *n {
-                            one(s, o, k as u32)
-                        } else {
-                            zero
-                        }
-                    });
-                    o.put(
-                        OP_COMPOSITE_CONSTRUCT,
-                        &[ins[1], result, v[0], v[1], v[2], v[3]],
-                    );
-                }
-            }
+            let from = (records, x, read.address.offset);
+            s.read(o, &helpers[&ins[3]], from, ins[1], new(ins[2]));
         } else {
             ids.read(ins);
             let result = ids.result;
