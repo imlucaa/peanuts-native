@@ -9,7 +9,8 @@
 //! in the driver.
 //!
 //! The result stays the same because nothing in the module can tell: it has no barrier, shared memory, atomic or subgroup
-//! operation, and no descriptor is picked by a value that may differ between two workgroups.
+//! operation, and no descriptor is picked by a value that may differ between two workgroups. Nor may one of the two wait
+//! for what the other writes, which in one wave would never end: see [`Block`].
 
 use crate::operands::{Ids, instructions};
 use crate::spv::*;
@@ -22,8 +23,16 @@ const LANES: u32 = 128;
 const LEAST_GROUPS: u64 = 384;
 
 const EM_LOCAL_SIZE_ID: u32 = 38;
+const DEC_BLOCK: u32 = 2;
 const DEC_VOLATILE: u32 = 21;
 const DEC_COHERENT: u32 = 23;
+/// `VariablePointersStorageBuffer`, `VariablePointers`: a pointer may be picked by a value (`OpSelect`, `OpPhi`).
+const CAP_VARIABLE_POINTERS: std::ops::RangeInclusive<u32> = 4441..=4442;
+/// Memory operands `Volatile`, `MakePointerAvailable`, `MakePointerVisible`, `NonPrivatePointer`.
+const SHARED_ACCESS: u32 = 0x39;
+/// Image operands `MakeTexelAvailable`, `MakeTexelVisible`, `NonPrivateTexel`, `VolatileTexel`.
+const SHARED_TEXEL: u32 = 0xf00;
+const DIM_BUFFER: u32 = 5;
 
 /// How workgroups are merged: `n` of them side by side in dimension `axis`.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
@@ -72,7 +81,8 @@ fn harmless(op: u32) -> bool {
     matches!(op,
         0..=8 | 10..=12 | 14..=17 | 19..=30 | 32 | 33 | 39 | 41..=46 | 48..=52 // debug, modes, types, constants
         | 54..=57 | 59 | 61 | 62 | 65 | 66 | 68 | 71..=75 // functions, memory
-        | 77..=84 | 86 | 88 | 90 | 92 | 94..=101 | 103..=107 // composites, images with a level of their own
+        | 77..=84 | 86 | 88 | 90 | 92 | 94..=101 // composites, images with a level of their own
+        | 103 | 104 | 106 | 107 // what an image is like (105, the level it would be read at, needs derivatives)
         | 109..=124 | 126..=152 | 154..=205 // conversions, arithmetic, bits, comparisons
         | 245..=255 | 317 | 330 | 331 | 332 | 400 | 401 // control flow, copies
         | 5380 | 5381)
@@ -92,6 +102,102 @@ enum Is {
     Part(u32, u32),
 }
 
+/// Memory that another workgroup may write meanwhile: storage buffers, raw addresses and texel buffers.
+const BUFFERS: u8 = 1;
+/// The same of storage images.
+const IMAGES: u8 = 2;
+
+/// A block of a function. A loop that reads what the module also writes may wait for another workgroup. As two of the
+/// game's workgroups that works, but once they share a wave the lanes that wait keep the others from going on, and the GPU
+/// hangs. So such a module stays as it is.
+///
+/// Two buffers may be the same memory, as may a buffer and a raw address: any buffer that is read counts with any that is
+/// written, and likewise images. A texture read does not count, though the texture may be the image that is written: it
+/// comes from a cache that sees no write before a barrier, so nothing can wait by it.
+#[derive(Default)]
+struct Block {
+    label: u32,
+    function: u32,
+    next: Vec<u32>,
+    calls: Vec<u32>,
+    /// [`BUFFERS`], [`IMAGES`]
+    reads: u8,
+}
+
+/// Whether there is a loop, and what is read in one, by itself or in a function that it calls.
+fn loops(blocks: &[Block], bound: usize) -> Result<(bool, u8), String> {
+    let mut place = table::<u32>(bound).ok_or("out of memory")?;
+    for (k, b) in blocks.iter().enumerate() {
+        place[b.label as usize] = k as u32 + 1;
+    }
+    let mut next = vec![Vec::new(); blocks.len()];
+    let mut before = vec![Vec::new(); blocks.len()];
+    let mut heads = Vec::new();
+    for (k, b) in blocks.iter().enumerate() {
+        for &to in &b.next {
+            let to = place.get(to as usize).map_or(0, |&p| p as usize);
+            let to = to.checked_sub(1).ok_or("a branch to no block")?;
+            next[k].push(to);
+            before[to].push(k);
+            // (every way round has a step to the same or an earlier place in the module)
+            if to <= k && !heads.contains(&to) {
+                heads.push(to);
+            }
+        }
+    }
+    let reached = |from: usize, ways: &[Vec<usize>]| {
+        let mut seen = vec![false; blocks.len()];
+        seen[from] = true;
+        let mut open = vec![from];
+        while let Some(at) = open.pop() {
+            for &to in &ways[at] {
+                if !std::mem::replace(&mut seen[to], true) {
+                    open.push(to);
+                }
+            }
+        }
+        seen
+    };
+    let mut again = vec![false; blocks.len()];
+    for &head in &heads {
+        let (after, to) = (reached(head, &next), reached(head, &before));
+        for (k, a) in again.iter_mut().enumerate() {
+            *a |= after[k] && to[k];
+        }
+    }
+    let mut called: Vec<u32> = Vec::new();
+    loop {
+        let had = called.len();
+        for (b, again) in blocks.iter().zip(&again) {
+            if *again || called.contains(&b.function) {
+                for f in &b.calls {
+                    if !called.contains(f) {
+                        called.push(*f);
+                    }
+                }
+            }
+        }
+        if called.len() == had {
+            break;
+        }
+    }
+    let reads = blocks.iter().zip(&again);
+    let reads = reads.filter(|(b, again)| **again || called.contains(&b.function));
+    let reads = reads.fold(0, |all, (b, _)| all | b.reads);
+    Ok((again.contains(&true), reads))
+}
+
+/// Where the image operands of an operation begin.
+fn texel_operands(op: u32) -> Option<usize> {
+    match op {
+        OP_IMAGE_WRITE => Some(4),
+        OP_IMAGE_SAMPLE_EXPLICIT_LOD | OP_IMAGE_SAMPLE_PROJ_EXPLICIT_LOD => Some(5),
+        OP_IMAGE_FETCH | OP_IMAGE_READ => Some(5),
+        90 | 94 | OP_IMAGE_GATHER | OP_IMAGE_DREF_GATHER => Some(6), // (90, 94: with a depth reference)
+        _ => None,
+    }
+}
+
 /// The module with its workgroup `m.n` times as long in dimension `m.axis`; the reason where it may not.
 pub fn cs_merge(w: &[u32], m: Merge) -> Result<Vec<u32>, String> {
     let (axis, n) = (usize::from(m.axis), u32::from(m.n));
@@ -107,8 +213,15 @@ pub fn cs_merge(w: &[u32], m: Merge) -> Result<Vec<u32>, String> {
     let bound = w[3] as usize;
     let mut is = table::<Is>(bound).ok_or("out of memory")?;
     let mut types = table::<[u32; 3]>(bound).ok_or("out of memory")?;
+    // the type of every result, and whether a pointer leads to memory of `BUFFERS`
+    let mut type_of = table::<u32>(bound).ok_or("out of memory")?;
+    let mut buffer = table::<bool>(bound).ok_or("out of memory")?;
+    let mut block_types = table::<u32>(bound).ok_or("out of memory")?;
     let mut size = None;
-    let (mut entries, mut looped, mut shared) = (0, false, false);
+    let (mut entries, mut shared, mut writes) = (0, false, 0);
+    let mut interface: &[u32] = &[];
+    let mut blocks: Vec<Block> = Vec::new();
+    let mut function = 0;
     let mut ids = Ids::default();
     for i in instructions(&w[5..]) {
         let op = i.first().ok_or("malformed module")? & 0xffff;
@@ -127,8 +240,21 @@ pub fn cs_merge(w: &[u32], m: Merge) -> Result<Vec<u32>, String> {
         if !named.all(|p| p == 0 || (i[p] as usize) < bound) {
             return Err("malformed module".into());
         }
+        if ids.ty != 0 && ids.result != 0 {
+            type_of[i[ids.result] as usize] = i[ids.ty];
+        }
+        let texel = texel_operands(op).and_then(|at| i.get(at));
+        shared |= texel.is_some_and(|mask| mask & SHARED_TEXEL != 0);
         match (op, i) {
-            (OP_ENTRY_POINT, _) => entries += 1,
+            (OP_CAPABILITY, &[_, cap]) if CAP_VARIABLE_POINTERS.contains(&cap) => {
+                return Err("pointers picked by a value".into());
+            }
+            (OP_ENTRY_POINT, _) => {
+                entries += 1;
+                // (the name ends in the first word with a zero byte)
+                let name = i[3..].iter().position(|x| x.to_le_bytes().contains(&0));
+                interface = name.map_or(&[], |n| &i[4 + n..]);
+            }
             (OP_EXECUTION_MODE, &[_, _, EM_LOCAL_SIZE, x, y, z]) => size = Some([x, y, z]),
             (OP_EXECUTION_MODE, &[_, _, mode, ..])
                 if mode == EM_LOCAL_SIZE_ID || (5289..=5290).contains(&mode) =>
@@ -145,9 +271,17 @@ pub fn cs_merge(w: &[u32], m: Merge) -> Result<Vec<u32>, String> {
             }
             (OP_DECORATE, &[_, _, DEC_COHERENT | DEC_VOLATILE])
             | (OP_MEMBER_DECORATE, &[_, _, _, DEC_COHERENT | DEC_VOLATILE]) => shared = true,
+            (OP_DECORATE, &[_, id, dec @ (DEC_BLOCK | DEC_BUFFER_BLOCK)]) => {
+                block_types[id as usize] = dec;
+            }
             (OP_CONSTANT, &[_, _, id, v]) => is[id as usize] = Is::Constant(v),
-            (OP_TYPE_ARRAY | OP_TYPE_RUNTIME_ARRAY, &[_, id, ..]) => is[id as usize] = Is::Array,
-            (OP_TYPE_VECTOR, &[_, id, of, _]) => types[id as usize] = [OP_TYPE_VECTOR, of, 0],
+            (OP_TYPE_ARRAY | OP_TYPE_RUNTIME_ARRAY, &[_, id, of, ..]) => {
+                is[id as usize] = Is::Array;
+                block_types[id as usize] = block_types[of as usize];
+            }
+            (OP_TYPE_INT, &[_, id, bits, _]) => types[id as usize] = [OP_TYPE_INT, bits, 0],
+            (OP_TYPE_VECTOR, &[_, id, of, n]) => types[id as usize] = [OP_TYPE_VECTOR, of, n],
+            (OP_TYPE_IMAGE, &[_, id, _, dim, ..]) => types[id as usize] = [OP_TYPE_IMAGE, dim, 0],
             (OP_TYPE_POINTER, &[_, id, class, to]) => {
                 types[id as usize] = [OP_TYPE_POINTER, class, to];
             }
@@ -161,7 +295,51 @@ pub fn cs_merge(w: &[u32], m: Merge) -> Result<Vec<u32>, String> {
                     _ => {}
                 }
             }
-            (OP_LOOP_MERGE, _) => looped = true,
+            (OP_FUNCTION, &[_, _, id, ..]) => function = id,
+            (OP_LABEL, &[_, label]) => blocks.push(Block {
+                label,
+                function,
+                ..Block::default()
+            }),
+            _ => {}
+        }
+        if ids.result != 0
+            && let id = i[ids.result] as usize
+            && let [OP_TYPE_POINTER, class, to] = types[type_of[id] as usize]
+        {
+            buffer[id] = match (class, op) {
+                (SC_STORAGE_BUFFER | SC_PHYSICAL_STORAGE_BUFFER, _) => true,
+                (SC_UNIFORM, OP_ACCESS_CHAIN | OP_IN_BOUNDS_ACCESS_CHAIN) => buffer[i[3] as usize],
+                (SC_UNIFORM, _) => block_types[to as usize] != DEC_BLOCK,
+                _ => false,
+            };
+        }
+        let Some(block) = blocks.last_mut() else {
+            continue;
+        };
+        // (an image of `DIM_BUFFER` is a view of a buffer)
+        let kind = |image: u32| match types[type_of[image as usize] as usize] {
+            [OP_TYPE_IMAGE, DIM_BUFFER, _] => BUFFERS,
+            _ => IMAGES,
+        };
+        match (op, i) {
+            (OP_LOAD, &[_, _, _, from, ref how @ ..]) => {
+                shared |= how.first().is_some_and(|how| how & SHARED_ACCESS != 0);
+                block.reads |= if buffer[from as usize] { BUFFERS } else { 0 };
+            }
+            (OP_STORE, &[_, to, _, ref how @ ..]) => {
+                shared |= how.first().is_some_and(|how| how & SHARED_ACCESS != 0);
+                writes |= if buffer[to as usize] { BUFFERS } else { 0 };
+            }
+            (OP_IMAGE_READ, &[_, _, _, image, ..]) => block.reads |= kind(image),
+            (OP_IMAGE_WRITE, &[_, image, ..]) => writes |= kind(image),
+            (OP_FUNCTION_CALL, &[_, _, _, f, ..]) => block.calls.push(f),
+            (OP_BRANCH, &[_, to]) => block.next.push(to),
+            (OP_BRANCH_CONDITIONAL, &[_, _, yes, no, ..]) => block.next.extend([yes, no]),
+            (OP_SWITCH, &[_, _, other, ref cases @ ..]) => {
+                block.next.push(other);
+                block.next.extend(cases.iter().skip(1).step_by(2));
+            }
             _ => {}
         }
     }
@@ -173,16 +351,40 @@ pub fn cs_merge(w: &[u32], m: Merge) -> Result<Vec<u32>, String> {
     if !long.is_power_of_two() || whole.is_none_or(|all| all > LANES) {
         return Err(format!("workgroups of {}x{}x{}", size[0], size[1], size[2]));
     }
+    let (looped, read) = loops(&blocks, bound)?;
     if looped && shared {
         return Err("a loop beside memory other workgroups write".into());
     }
-    rewrite(w, &mut is, &types, axis, n, long)
+    if read & writes != 0 {
+        return Err("a loop that reads memory the shader writes".into());
+    }
+    // the two built-ins as the rewrite reads them: variables of one type, three integers of 32 bits, that may be read
+    let mut vector = 0;
+    for (id, _) in (0u32..)
+        .zip(&is)
+        .filter(|(_, x)| matches!(x, Is::Variable(_)))
+    {
+        let [_, _, to] = types[type_of[id as usize] as usize];
+        let [kind, int, count] = types[to as usize];
+        if kind != OP_TYPE_VECTOR || count != 3 || types[int as usize] != [OP_TYPE_INT, 32, 0] {
+            return Err("a built-in of another type".into());
+        }
+        if vector != 0 && vector != to {
+            return Err("built-ins of two types".into());
+        }
+        if !interface.contains(&id) {
+            return Err("a built-in missing in the interface".into());
+        }
+        vector = to;
+    }
+    let int = types[vector as usize][1];
+    rewrite(w, &mut is, [vector, int], axis, n, long)
 }
 
 fn rewrite(
     w: &[u32],
     is: &mut [Is],
-    types: &[[u32; 3]],
+    [vector, int]: [u32; 2],
     axis: usize,
     n: u32,
     long: u32,
@@ -201,16 +403,11 @@ fn rewrite(
     };
     let consts = [id(), id(), id()];
     let [shift, mask, times] = consts;
-    let (mut vector, mut int) = (0, 0);
     let mut placed = false;
     let mut ids = Ids::default();
     o.extend_from_slice(&w[..5]);
     for i in instructions(&w[5..]) {
         let op = i[0] & 0xffff;
-        if op == OP_VARIABLE && own.is_some_and(|v| v == i[2] as usize) {
-            vector = types[i[1] as usize][2];
-            int = types[vector as usize][1];
-        }
         if op == OP_FUNCTION && !placed {
             placed = true;
             if group.is_some() && own.is_none() {

@@ -223,6 +223,17 @@ fn what_could_tell_the_difference_is_refused() {
     no(&body(&[ins(333, &[UINT, 40, ONE])]), "operation 333");
     no(&body(&[ins(87, &[UINT, 40, ONE, ONE])]), "operation 87");
     no(&body(&[ins(0x7ffe, &[ONE])]), "operation 32766");
+    // (the level an image would be read at comes from implicit derivatives; its size does not)
+    no(&body(&[ins(105, &[UINT, 40, ONE, ONE])]), "operation 105");
+    for query in [103, 104, 106, 107] {
+        let more: &[u32] = if query == 103 { &[ONE] } else { &[] };
+        let w = body(&[ins(query, &[&[UINT, 40, ONE][..], more].concat())]);
+        assert!(cs_merge(&w, m).is_ok(), "operation {query}");
+    }
+    // a pointer that a value picks could lead to another buffer in each of the two workgroups
+    for cap in [4441, 4442] {
+        no(&with_capability(&plain(size), cap), "pointers picked");
+    }
     // shared memory, and built-ins that a larger workgroup changes
     let shared = [ins(32, &[40, 4, UINT]), ins(59, &[40, 41, 4])];
     no(&module(size, &[], &shared, &[]), "shared memory");
@@ -240,14 +251,6 @@ fn what_could_tell_the_difference_is_refused() {
     let pick = |by| module(size, &[], &array, &[ins(65, &[43, 44, 42, by])]);
     no(&pick(READS[1]), "descriptor picked by a variable");
     assert!(cs_merge(&pick(ONE), m).is_ok());
-    // a loop that may wait for what another workgroup writes
-    let looped = [ins(246, &[45, 46, 0])];
-    let coherent = [ins(71, &[GROUP, 23])];
-    assert!(cs_merge(&module(size, &[], &[], &looped), m).is_ok());
-    no(
-        &module(size, &coherent, &[], &looped),
-        "a loop beside memory",
-    );
     // the built-ins read in a way the rewrite does not follow
     no(
         &body(&[ins(65, &[IN_UINT, 44, OWN, READS[1]])]),
@@ -268,4 +271,295 @@ fn what_could_tell_the_difference_is_refused() {
     no(&cut, "malformed");
     // an ID past the bound
     no(&body(&[ins(61, &[UINT, 44, 5000])]), "malformed");
+}
+
+/// `w` with one more capability.
+fn with_capability(w: &[u32], cap: u32) -> Vec<u32> {
+    [&w[..5], &[2 << 16 | 17, cap], &w[5..]].concat()
+}
+
+/// `w` with the first instruction of `op` whose operands begin with `start` replaced by `new`.
+fn swapped(w: &[u32], op: u32, start: &[u32], new: &[u32]) -> Vec<u32> {
+    let mut i = 5;
+    while w[i] & 0xffff != op || !w[i + 1..].starts_with(start) {
+        i += (w[i] >> 16) as usize;
+    }
+    [&w[..i], new, &w[i + (w[i] >> 16) as usize..]].concat()
+}
+
+/// The rewrite reads both built-ins as one type and wherever it needs them.
+#[test]
+fn built_ins_it_could_not_write_down_are_refused() {
+    let m = Merge { axis: 0, n: 2 };
+    let w = plain([8, 8, 1]);
+    let no = |w: &[u32], why: &str| assert_eq!(cs_merge(w, m).unwrap_err(), why);
+    let entry = |ids: &[u32]| {
+        let new = ins(15, &[&[5, MAIN, 0x6e69_616d, 0], ids].concat());
+        swapped(&w, 15, &[5, MAIN], &new)
+    };
+    assert!(cs_merge(&entry(&[GLOBAL, OWN, GROUP]), m).is_ok());
+    no(
+        &entry(&[GROUP, GLOBAL]),
+        "a built-in missing in the interface",
+    );
+    no(&entry(&[]), "a built-in missing in the interface");
+    // a longer name; and one whose only word is the variable's ID
+    let named = [&[5, MAIN, 0x6e69_616d, 0x6e69_616d, 0][..], &[GROUP, OWN]].concat();
+    assert!(cs_merge(&swapped(&w, 15, &[5, MAIN], &ins(15, &named)), m).is_ok());
+    let hidden = [5, MAIN, OWN, GROUP];
+    no(
+        &swapped(&w, 15, &[5, MAIN], &ins(15, &hidden)),
+        "a built-in missing in the interface",
+    );
+    // WorkgroupId as signed integers beside LocalInvocationId as unsigned ones; both signed is one type again
+    let signed = |of: &[u32]| {
+        let types = [
+            ins(21, &[40, 32, 1]),
+            ins(23, &[41, 40, 3]),
+            ins(32, &[42, 1, 41]),
+        ];
+        let mut w = module([8, 8, 1], &[], &[], &[]);
+        for &id in of {
+            w = swapped(&w, 59, &[IN_VEC3, id], &ins(59, &[42, id, 1]));
+        }
+        // (before the first variable)
+        let first = swapped(&w, 43, &[UINT, ZERO], &types.concat());
+        let zero = ins(43, &[UINT, ZERO, 0]);
+        let at = first.windows(3).position(|x| x == [42, 1, 41]).unwrap() + 3;
+        [&first[..at], &zero, &first[at..]].concat()
+    };
+    no(&signed(&[GROUP]), "built-ins of two types");
+    no(&signed(&[OWN]), "built-ins of two types");
+    assert!(cs_merge(&signed(&[]), m).is_ok());
+    assert!(cs_merge(&signed(&[GROUP, OWN]), m).is_ok());
+    // two of the three numbers, 16 bits, and a group of decorations that gives a variable the built-in
+    let of = |old: &[u32], new: Vec<u32>| swapped(&w, new[0] & 0xffff, old, &new);
+    no(
+        &of(&[VEC3], ins(23, &[VEC3, UINT, 2])),
+        "a built-in of another type",
+    );
+    no(
+        &of(&[UINT], ins(21, &[UINT, 16, 0])),
+        "a built-in of another type",
+    );
+    no(
+        &module(
+            [8, 8, 1],
+            &[ins(71, &[50, 11, 27]), ins(73, &[50])],
+            &[],
+            &[],
+        ),
+        "a built-in of another type",
+    );
+}
+
+const BOOL: u32 = 27;
+const YES: u32 = 28;
+/// A storage buffer and another, a constant buffer and an old-style storage buffer, their pointers to a number.
+const STORAGE: [u32; 2] = [29, 30];
+const CONSTANT: u32 = 31;
+const OLD: u32 = 32;
+const TO_STORAGE: u32 = 33;
+const TO_UNIFORM: u32 = 34;
+/// A storage image and one that is a view of a buffer, as read from their variables.
+const PICTURE: u32 = 35;
+const TEXELS: u32 = 36;
+const TEXTURE: u32 = 37;
+/// A function that reads the first storage buffer.
+const READER: u32 = 38;
+
+/// A module with all of those: `before` its loop, `inside` it, `after` it.
+fn looping(before: &[Vec<u32>], inside: &[Vec<u32>], after: &[Vec<u32>]) -> Vec<u32> {
+    let global = [
+        ins(20, &[BOOL]),
+        ins(41, &[BOOL, YES]),
+        ins(30, &[100, UINT]),
+        ins(30, &[101, UINT]),
+        ins(32, &[102, 12, 100]),
+        ins(32, &[TO_STORAGE, 12, UINT]),
+        ins(32, &[103, 2, 100]),
+        ins(32, &[104, 2, 101]),
+        ins(32, &[TO_UNIFORM, 2, UINT]),
+        ins(59, &[102, STORAGE[0], 12]),
+        ins(59, &[102, STORAGE[1], 12]),
+        ins(59, &[103, CONSTANT, 2]),
+        ins(59, &[104, OLD, 2]),
+        ins(32, &[TO_ADDRESS, 5349, UINT]),
+        ins(25, &[105, UINT, 1, 0, 0, 0, 2, 0]),
+        ins(25, &[106, UINT, 5, 0, 0, 0, 2, 0]),
+        ins(25, &[107, UINT, 1, 0, 0, 0, 1, 0]),
+        ins(32, &[108, 0, 105]),
+        ins(32, &[109, 0, 106]),
+        ins(32, &[110, 0, 107]),
+        ins(59, &[108, 111, 0]),
+        ins(59, &[109, 112, 0]),
+        ins(59, &[110, 113, 0]),
+    ];
+    let decorations = [ins(71, &[100, 2]), ins(71, &[101, 3])];
+    let [head, inner, again, done] = [120, 121, 122, 123];
+    let images = [
+        ins(61, &[105, PICTURE, 111]),
+        ins(61, &[106, TEXELS, 112]),
+        ins(61, &[107, TEXTURE, 113]),
+    ];
+    let start = [
+        ins(249, &[head]),
+        ins(248, &[head]),
+        ins(246, &[done, again, 0]),
+        ins(249, &[inner]),
+        ins(248, &[inner]),
+    ];
+    let end = [
+        ins(250, &[YES, again, done]),
+        ins(248, &[again]),
+        ins(249, &[head]),
+        ins(248, &[done]),
+    ];
+    let body = [&images[..], before, &start, inside, &end, after].concat();
+    let mut w = module([8, 8, 1], &decorations, &global, &body);
+    w[3] = 200;
+    for i in [
+        ins(54, &[VOID, READER, 0, FN]),
+        ins(248, &[130]),
+        ins(65, &[TO_STORAGE, 131, STORAGE[0], ZERO]),
+        ins(61, &[UINT, 132, 131]),
+        ins(253, &[]),
+        ins(56, &[]),
+    ] {
+        w.extend(i);
+    }
+    w
+}
+const TO_ADDRESS: u32 = 39;
+
+/// A loop may wait for what the other of two workgroups writes, which never comes once both are one.
+#[test]
+fn a_loop_that_could_wait_is_refused() {
+    let ok = |w: &[u32]| cs_merge(w, Merge { axis: 0, n: 2 }).map(|_| ());
+    let polls = Err("a loop that reads memory the shader writes".to_owned());
+    let load = |class, var, id: u32| {
+        [
+            ins(65, &[class, id, var, ZERO]),
+            ins(61, &[UINT, id + 1, id]),
+        ]
+    };
+    let store = |class, var| [ins(65, &[class, 150, var, ZERO]), ins(62, &[150, ONE])];
+    let read = load(TO_STORAGE, STORAGE[0], 140);
+    let write = |k: usize| store(TO_STORAGE, STORAGE[k]);
+    let picture = [ins(98, &[UINT, 145, PICTURE, ZERO])];
+    let texels = [ins(98, &[UINT, 145, TEXELS, ZERO])];
+    let to_picture = [ins(99, &[PICTURE, ZERO, ONE])];
+    let to_texels = [ins(99, &[TEXELS, ZERO, ONE])];
+    let old = load(TO_UNIFORM, OLD, 140);
+    let constant = load(TO_UNIFORM, CONSTANT, 140);
+    let raw = [
+        ins(120, &[TO_ADDRESS, 146, ONE]),
+        ins(61, &[UINT, 147, 146, 2, 4]),
+    ];
+    let to_raw = [
+        ins(120, &[TO_ADDRESS, 148, ONE]),
+        ins(62, &[148, ONE, 2, 4]),
+    ];
+    let call = [ins(57, &[VOID, 149, READER])];
+
+    // what it reads itself is written after it, before it, or in it; as another buffer, which may be the same memory
+    assert_eq!(ok(&looping(&[], &read, &write(0))), polls);
+    assert_eq!(ok(&looping(&write(0), &read, &[])), polls);
+    assert_eq!(
+        ok(&looping(&[], &[&read[..], &write(0)].concat(), &[])),
+        polls
+    );
+    assert_eq!(ok(&looping(&[], &read, &write(1))), polls);
+    assert_eq!(ok(&looping(&[], &old, &store(TO_UNIFORM, OLD))), polls);
+    assert_eq!(ok(&looping(&[], &old, &write(0))), polls);
+    assert_eq!(ok(&looping(&[], &raw, &write(0))), polls);
+    assert_eq!(ok(&looping(&[], &read, &to_raw)), polls);
+    assert_eq!(ok(&looping(&[], &picture, &to_picture)), polls);
+    assert_eq!(ok(&looping(&[], &texels, &to_texels)), polls);
+    assert_eq!(ok(&looping(&[], &texels, &write(0))), polls);
+    assert_eq!(ok(&looping(&[], &read, &to_texels)), polls);
+    // in a function called there, however deep
+    assert_eq!(ok(&looping(&[], &call, &write(0))), polls);
+    let mut deep = looping(&[], &[ins(57, &[VOID, 149, 160])], &write(0));
+    for i in [
+        ins(54, &[VOID, 160, 0, FN]),
+        ins(248, &[161]),
+        ins(57, &[VOID, 162, READER]),
+        ins(253, &[]),
+        ins(56, &[]),
+    ] {
+        deep.extend(i);
+    }
+    assert_eq!(ok(&deep), polls);
+
+    // nothing to wait for: no write, a read that is not repeated, constants, a texture, images beside buffers
+    let fine = [
+        looping(&[], &read, &[]),
+        looping(&read, &[], &write(0)),
+        looping(&[], &[], &[&read[..], &write(0)].concat()),
+        looping(&call, &[], &write(0)),
+        looping(&[], &write(0), &[]),
+        looping(
+            &[],
+            &constant,
+            &[&write(0)[..], &store(TO_UNIFORM, OLD)].concat(),
+        ),
+        looping(&[], &[ins(95, &[UINT, 145, TEXTURE, ZERO])], &to_picture),
+        looping(&[], &read, &to_picture),
+        looping(&[], &picture, &write(0)),
+    ];
+    for (k, w) in fine.iter().enumerate() {
+        assert_eq!(ok(w), Ok(()), "{k}");
+    }
+
+    // memory that the module says others write, in the decoration or at the access: with a loop only
+    let beside = Err("a loop beside memory other workgroups write".to_owned());
+    let at = |how: u32| {
+        let more: &[u32] = if how & 0x18 != 0 { &[how, ONE] } else { &[how] };
+        [
+            read[0].clone(),
+            ins(61, &[&[UINT, 141, 140][..], more].concat()),
+        ]
+    };
+    let kept = |how: u32| [write(0)[0].clone(), ins(62, &[150, ONE, how])];
+    let picture = |how: &[u32]| [ins(98, &[&[UINT, 145, PICTURE, ZERO][..], how].concat())];
+    for how in [1, 0x10 | 0x20, 0x20] {
+        assert_eq!(ok(&looping(&[], &at(how), &[])), beside, "{how:#x}");
+        assert_eq!(ok(&looping(&at(how), &[], &[])), beside, "{how:#x}");
+    }
+    assert_eq!(ok(&looping(&[], &[], &kept(1))), beside);
+    assert_eq!(ok(&looping(&[], &picture(&[0x800]), &[])), beside);
+    assert_eq!(ok(&looping(&[], &picture(&[0x600, ONE]), &[])), beside);
+    let fetch = [ins(95, &[UINT, 145, TEXTURE, ZERO, 0x800])];
+    assert_eq!(ok(&looping(&[], &fetch, &[])), beside);
+    let write = [ins(99, &[PICTURE, ZERO, ONE, 0x800])];
+    assert_eq!(ok(&looping(&[], &[], &write)), beside);
+    assert_eq!(ok(&looping(&[], &at(4), &[])), Ok(()), "Nontemporal");
+    for how in [21, 23] {
+        let marked = [ins(71, &[GROUP, how])];
+        let w = looping(&[], &[], &[]);
+        let marked = [&w[..5 + 2 + 3], &marked[0], &w[5 + 2 + 3..]].concat();
+        assert_eq!(ok(&marked), beside, "decoration {how}");
+    }
+    let once = |body: &[Vec<u32>]| {
+        let w = looping(&[], &[], &[]);
+        // (the loop's way back leads out of it)
+        let w = swapped(&w, 249, &[120], &ins(249, &[120]));
+        let back = w
+            .windows(4)
+            .rposition(|x| x == [2 << 16 | 248, 122, 2 << 16 | 249, 120]);
+        let mut w = w.clone();
+        w[back.unwrap() + 3] = 123;
+        let at = w
+            .windows(2)
+            .position(|x| x == [2 << 16 | 248, 121])
+            .unwrap()
+            + 2;
+        [&w[..at], &body.concat(), &w[at..]].concat()
+    };
+    assert_eq!(ok(&once(&at(1))), Ok(()), "without a loop none waits");
+
+    // a branch to no block
+    let w = swapped(&looping(&[], &[], &[]), 249, &[120], &ins(249, &[199]));
+    assert_eq!(ok(&w), Err("a branch to no block".to_owned()));
 }

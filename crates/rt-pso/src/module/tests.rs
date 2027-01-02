@@ -479,6 +479,120 @@ fn recipes_answer_with_words_a_reason_or_nothing() {
     assert!(SAID.lock().unwrap().is_empty());
 }
 
+/// A compute shader of 8x8 invocations that writes a float storage image at binding 3 of set 0 where the workgroup is.
+fn workgroups_in_an_image(id: u32) -> Vec<u32> {
+    let op = |op: u32, args: &[u32]| [&[(args.len() as u32 + 1) << 16 | op], args].concat();
+    let mut w = vec![0x0723_0203, 0x0001_0300, 0, 50, 0];
+    for i in [
+        op(17, &[1]),
+        op(17, &[56]),
+        op(14, &[0, 1]),
+        op(15, &[5, 1, 0x6e69_616d, 0, 20, 21]),
+        op(16, &[1, 17, 8, 8, 1]),
+        op(71, &[20, 11, 26]),
+        op(71, &[21, 11, 27]),
+        op(71, &[22, 34, 0]),
+        op(71, &[22, 33, 3]),
+        op(19, &[2]),
+        op(33, &[3, 2]),
+        op(22, &[4, 32]),
+        op(21, &[5, 32, 0]),
+        op(23, &[6, 5, 3]),
+        op(23, &[7, 4, 4]),
+        op(25, &[8, 4, 1, 0, 0, 0, 2, 0]),
+        op(32, &[9, 1, 6]),
+        op(32, &[10, 0, 8]),
+        op(43, &[4, 11, id]),
+        op(44, &[7, 12, 11, 11, 11, 11]),
+        op(59, &[9, 20, 1]),
+        op(59, &[9, 21, 1]),
+        op(59, &[10, 22, 0]),
+        op(54, &[2, 1, 0, 3]),
+        op(248, &[30]),
+        op(61, &[6, 31, 20]),
+        op(61, &[8, 32, 22]),
+        op(99, &[32, 31, 12]),
+        op(253, &[]),
+        op(56, &[]),
+    ] {
+        w.extend(i);
+    }
+    w
+}
+
+/// The operands of the instructions of `op`.
+fn all_of(w: &[u32], op: u32) -> Vec<Vec<u32>> {
+    let mut i = 5;
+    let mut all = Vec::new();
+    while i < w.len() {
+        let n = (w[i] >> 16) as usize;
+        if w[i] & 0xffff == op {
+            all.push(w[i + 1..i + n].to_vec());
+        }
+        i += n;
+    }
+    all
+}
+
+#[test]
+fn merged_workgroups_are_those_of_the_module_the_pipeline_would_have() {
+    use crate::cs_merge::{Merge, cs_merge};
+    let words = workgroups_in_an_image(0x3f80_0000);
+    let lib = image(CS, 0, Vec::new(), words.clone(), &[BASE]);
+    let m = Maker::new(host());
+    let made = |lib: &Image, r: PnModuleRecipe| m.words(&lib.shader(), &r, None, None).words;
+    let merge = Merge { axis: 1, n: 2 };
+    let merged = PnModuleRecipe {
+        kind: PN_MODULE_MERGED,
+        map: Merge::code(Some(merge)),
+        ..Default::default()
+    };
+    // the library's
+    let of = |w: Option<Vec<u32>>| cs_merge(&w.unwrap(), merge).map(Some);
+    let own = made(&lib, PnModuleRecipe::default()).unwrap();
+    let got = made(&lib, merged).unwrap();
+    assert_eq!(all_of(got.as_ref().unwrap(), 16), [[1, 17, 8, 16, 1]]);
+    assert_eq!(Ok(got), of(own));
+    // the one with its image retyped to unsigned integers
+    let retyped = |r: PnModuleRecipe| PnModuleRecipe { u: 1 << 3, ..r };
+    let own = made(
+        &lib,
+        retyped(PnModuleRecipe {
+            kind: PN_MODULE_IMAGES,
+            ..Default::default()
+        }),
+    );
+    let got = made(&lib, retyped(merged)).unwrap();
+    let w = got.as_ref().unwrap();
+    let (images, ints) = (all_of(w, 25), all_of(w, 21));
+    assert!(
+        images.iter().any(|i| ints.iter().any(|t| t[0] == i[1])),
+        "an image of integers: {images:?}"
+    );
+    assert_eq!(all_of(w, 16), [[1, 17, 8, 16, 1]]);
+    assert_eq!(Ok(got), of(own.unwrap()));
+    // no merge named: none made. One that may not be: the reason
+    assert_eq!(made(&lib, PnModuleRecipe { map: 0, ..merged }), Ok(None));
+    let mut barrier = words.clone();
+    barrier.splice(barrier.len() - 2..barrier.len() - 2, [4 << 16 | 224, 5, 5, 5]);
+    let lib = image(CS, 0, Vec::new(), barrier, &[BASE]);
+    assert_eq!(made(&lib, merged), Err("operation 224".into()));
+
+    // where compute pipelines take the variant that shuffles through shared memory, that one
+    let mut lib = image(CS, 0, Vec::new(), words.clone(), &[BASE, SHUFFLE_LDS]);
+    let other = workgroups_in_an_image(0x4000_0000);
+    let (_, records, blob) = &mut lib._tables;
+    (records[4], records[5], records[6]) = (blob.len() as u32 * 4, records[1], records[1]);
+    blob.extend(&other);
+    lib.view.modules = records.as_ptr().cast();
+    lib.view.blob = blob.as_ptr().cast();
+    let mut h = host();
+    h.defaults.shuffle_lds = true;
+    let m = Maker::new(h);
+    let got = m.words(&lib.shader(), &merged, None, None).words.unwrap();
+    assert_eq!(all_of(&got.unwrap(), 43)[0], [4, 11, 0x4000_0000]);
+}
+
 #[test]
 fn before_the_device_every_call_answers() {
     // SAFETY: null pointers but for the outputs.
