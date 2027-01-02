@@ -219,10 +219,11 @@ pub fn encode_profile_v2(data: &ProfileV2Data) -> Result<Vec<u8>, &'static str> 
         return Err("profile v2: container exceeds 4 MiB limit");
     }
 
+    let total_len = out.len() as u32;
     out[0..8].copy_from_slice(&PROFILE_V2_MAGIC);
     out[8..12].copy_from_slice(&PROFILE_V2_VERSION.to_le_bytes());
     out[12..16].copy_from_slice(&flags.to_le_bytes());
-    out[16..20].copy_from_slice(&(out.len() as u32).to_le_bytes());
+    out[16..20].copy_from_slice(&total_len.to_le_bytes());
     out[24..28].copy_from_slice(&(sections.len() as u32).to_le_bytes());
     out[28..32].copy_from_slice(&0u32.to_le_bytes());
 
