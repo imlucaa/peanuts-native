@@ -10,6 +10,11 @@
 //! what is left drifts with the temperature. While the controller is still, the mean rate over [`HOLD_NS`] becomes the offset, and
 //! each later one moves it half way. So a controller on a table stays calm, and one in the hand is not trimmed: a hand's tremor
 //! stays over [`STILL_RATE`], and one sample over it starts the wait again.
+//!
+//! An offset can also be larger than that: a Joy-Con's kind of gyroscope may read 10 degrees a second at rest (LSM6DS3, its
+//! zero-rate level), and one without a right calibration keeps it. Such a rate is told from a turn by how even it is: no more than
+//! [`EVEN_RATE`] and [`EVEN_G`] off its own mean for [`EVEN_NS`] is taken for a controller that lies still, as a hand seldom turns one
+//! that evenly. With an offset found already it takes [`AGAIN_NS`]: a good offset is not given up for a slow turn, and a wrong one goes.
 
 /// 1 G in m/s².
 const G: f32 = 9.80665;
@@ -23,6 +28,18 @@ const HOLD_NS: u64 = 400_000_000;
 const MIN_SAMPLES: u32 = 20;
 /// Samples further apart than this start the wait again.
 const GAP_NS: u64 = 100_000_000;
+/// The largest offset, in rad/s (20 degrees a second).
+const FAR_RATE: f32 = 0.35;
+/// The most an even rate is off its mean on an axis, in rad/s (1.1 degrees a second).
+const EVEN_RATE: f32 = 0.02;
+/// The most its acceleration is off its mean on an axis, in G.
+const EVEN_G: f32 = 0.03;
+/// How long a rate is even before its mean is the offset, where the wait for a still one did not end.
+const EVEN_NS: u64 = 1_500_000_000;
+/// The same once an offset was found.
+const AGAIN_NS: u64 = 5_000_000_000;
+/// The samples that takes at least.
+const EVEN_SAMPLES: u32 = 60;
 
 /// The rest offset of one controller's gyroscope, zeroed for a new controller.
 #[repr(C)]
@@ -40,6 +57,13 @@ pub struct PnPadGyro {
     pub since: u64,
     /// The last sample, 0 before the first.
     pub last: u64,
+    /// The samples of the wait for an even rate so far; 0 when there is none.
+    pub even: u32,
+    /// Their rates added up, as the sensor gave them, and their accelerations, in G.
+    pub even_rate: [f64; 3],
+    pub even_acc: [f64; 3],
+    /// When that wait began.
+    pub even_since: u64,
 }
 
 impl PnPadGyro {
@@ -47,6 +71,16 @@ impl PnPadGyro {
     pub fn sample(&mut self, acc: [f32; 3], gyro: [f32; 3], now: u64) -> ([f32; 3], [f32; 3]) {
         let length = |v: [f32; 3]| (v[0] * v[0] + v[1] * v[1] + v[2] * v[2]).sqrt();
         let acc_g = acc.map(|a| -a / G);
+        if self.even_long_enough(acc_g, gyro, now) {
+            for (offset, sum) in self.offset.iter_mut().zip(self.even_rate) {
+                *offset = (sum / f64::from(self.even)) as f32;
+            }
+            self.found = true;
+            self.wait_again();
+            self.even = 0;
+            self.last = now;
+            return (acc_g, self.without_offset(gyro));
+        }
         let rate = self.without_offset(gyro);
         // a comparison with a NaN is false: such a sample is not still
         let still = length(rate) < STILL_RATE && (length(acc_g) - 1.0).abs() < STILL_G;
@@ -78,7 +112,43 @@ impl PnPadGyro {
         }
         self.found = true;
         self.wait_again();
+        self.even = 0;
         (acc_g, self.without_offset(gyro)) // this sample too
+    }
+
+    /// One more sample of the wait for an even rate: true when it ends. One off the mean so far starts it again.
+    fn even_long_enough(&mut self, acc: [f32; 3], gyro: [f32; 3], now: u64) -> bool {
+        let length = |v: [f32; 3]| (v[0] * v[0] + v[1] * v[1] + v[2] * v[2]).sqrt();
+        let near = |sum: [f64; 3], v: [f32; 3], most: f32| {
+            sum.iter()
+                .zip(v)
+                .all(|(sum, v)| (sum / f64::from(self.even) - f64::from(v)).abs() < f64::from(most))
+        };
+        let gap = self.last != 0 && now.wrapping_sub(self.last) > GAP_NS;
+        if self.even != 0
+            && (gap || !near(self.even_rate, gyro, EVEN_RATE) || !near(self.even_acc, acc, EVEN_G))
+        {
+            self.even = 0;
+        }
+        // a comparison with a NaN is false here too
+        if !(length(gyro) < FAR_RATE && (length(acc) - 1.0).abs() < STILL_G) {
+            self.even = 0;
+            return false;
+        }
+        if self.even == 0 {
+            self.even_rate = [0.0; 3];
+            self.even_acc = [0.0; 3];
+            self.even_since = now;
+        }
+        for (sum, v) in self.even_rate.iter_mut().zip(gyro) {
+            *sum += f64::from(v);
+        }
+        for (sum, v) in self.even_acc.iter_mut().zip(acc) {
+            *sum += f64::from(v);
+        }
+        self.even += 1;
+        let wait = if self.found { AGAIN_NS } else { EVEN_NS };
+        self.even >= EVEN_SAMPLES && now.wrapping_sub(self.even_since) >= wait
     }
 
     fn without_offset(&self, gyro: [f32; 3]) -> [f32; 3] {
@@ -166,6 +236,67 @@ mod tests {
         );
         pad.run(FLAT, [0.0, 1.5, 0.0], 200);
         assert!(near(pad.0.offset, OFFSET) && near(pad.2, [-0.012, 1.52, -0.008]));
+    }
+
+    #[test]
+    fn an_offset_over_the_still_rate_is_found_when_it_is_even() {
+        let far = [-0.04, 0.22, 0.008]; // a Joy-Con's, 12.6 degrees a second
+        let mut pad = Pad::default();
+        pad.run(FLAT, far, 300); // the 301st is 1.5 s after the first
+        assert!(!pad.0.found && near(pad.2, far));
+        pad.run(FLAT, far, 1);
+        assert!(pad.0.found && near(pad.0.offset, far) && near(pad.2, [0.0; 3]));
+        // a real turn keeps its size
+        pad.run(FLAT, [-0.04, 1.72, 0.008], 400);
+        assert!(near(pad.0.offset, far) && near(pad.2, [0.0, 1.5, 0.0]));
+    }
+
+    #[test]
+    fn an_offset_at_the_still_rate_is_found_though_its_noise_crosses_it() {
+        let mut pad = Pad::default();
+        for i in 0..301 {
+            pad.run(FLAT, [0.0, if i % 2 == 0 { 0.055 } else { 0.065 }, 0.0], 1);
+        }
+        assert!(pad.0.found && (pad.0.offset[1] - 0.06).abs() < 1e-3);
+    }
+
+    #[test]
+    fn a_wrong_offset_goes_when_the_controller_lies_still() {
+        let mut pad = Pad::default();
+        pad.run(FLAT, [0.0, 0.0, 0.2], 301); // turned evenly all the while
+        assert!(near(pad.0.offset, [0.0, 0.0, 0.2]));
+        pad.run(FLAT, [0.0; 3], 1000);
+        assert!(near(pad.0.offset, [0.0, 0.0, 0.2]), "not yet");
+        pad.run(FLAT, [0.0; 3], 1);
+        assert!(near(pad.0.offset, [0.0; 3]) && near(pad.2, [0.0; 3]));
+    }
+
+    #[test]
+    fn a_slow_even_turn_keeps_the_offset_found() {
+        let mut pad = Pad::default();
+        pad.run(FLAT, OFFSET, 81);
+        pad.run(FLAT, [0.012, -0.020, 0.208], 800); // 46 degrees in 4 s
+        assert!(near(pad.0.offset, OFFSET) && near(pad.2, [0.0, 0.0, 0.2]));
+    }
+
+    #[test]
+    fn no_offset_from_a_turn() {
+        // a hand's slow turn is not that even; a tilt moves gravity; one this fast is no offset
+        let mut pad = Pad::default();
+        for i in 0..2000 {
+            let hand = 0.2 + 0.03 * (i as f32 * 0.25).sin(); // 8 Hz
+            pad.run(FLAT, [0.0, 0.0, hand], 1);
+        }
+        assert!(!pad.0.found, "a hand");
+        let mut pad = Pad::default();
+        for i in 0..2000 {
+            let (y, z) = (i as f32 * 0.2 * 0.005).sin_cos();
+            pad.run([0.0, y * G, z * G], [0.2, 0.0, 0.0], 1);
+        }
+        assert!(!pad.0.found, "a tilt");
+        let mut pad = Pad::default();
+        pad.run(FLAT, [0.0, 0.0, 0.4], 2000);
+        assert!(!pad.0.found, "fast");
     }
 
     #[test]

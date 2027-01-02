@@ -2532,6 +2532,19 @@ typedef struct PnPadGyro {
      * The last sample, 0 before the first.
      */
     uint64_t last;
+    /**
+     * The samples of the wait for an even rate so far; 0 when there is none.
+     */
+    uint32_t even;
+    /**
+     * Their rates added up, as the sensor gave them, and their accelerations, in G.
+     */
+    double even_rate[3];
+    double even_acc[3];
+    /**
+     * When that wait began.
+     */
+    uint64_t even_since;
 } PnPadGyro;
 
 /**

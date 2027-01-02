@@ -529,6 +529,14 @@ Most service calls can be found before they crash, before the first boot or the 
 - **Check (open):** the tests of `gamepad.rs`, `engine/host/tests/t_android_input.c` and `ControllerPageJvmTest`. Not yet run with such a pad: that Z / RZ rest at -1 on it is from Android's axis scaling, not from a reading.
 - **Found on:** a player's Razer Wolverine V3 Tournament Edition over USB on a Samsung SM-S936B (Android 17), app 0.2.0, in [DRAGON BALL: Sparking! ZERO](../../games/010035F022078000/README.md) and other games.
 
+### A Joy-Con that lies still turns (Android)
+
+- **Symptom:** motion controls lean to one side or creep with a Joy-Con, also while it lies on a table.
+- **Cause:** its gyroscope reads a constant rate at rest, 12.6 degrees a second on the two seen. Its kind (LSM6DS3) may read 10 by its data sheet, and the controller's calibration did not take it off. `pad_gyro.rs` looked for a rest offset only under 3.4 degrees a second, so it found none.
+- **Fix:** a rate up to 20 degrees a second that stays even for 1.5 s (1.1 degrees a second and 0.03 G off its mean) is the offset (`crates/rt-horizon/src/pad_gyro.rs`), as a hand seldom turns a controller that evenly. With an offset found already it takes 5 s, so a slow turn does not replace a good one. Smaller offsets are found after 0.4 s as before. The controller has to lie still that long once after it connects.
+- **Check:** the tests of `pad_gyro.rs`, `tests/test_pad_gyro_old_c.py`. On a recording of both Joy-Cons at rest the offset is found after 1.7 s and under 0.04 degrees a second are left; in the game the left one at rest reads 0.000 revolutions a second (`DM_MOTION_LOG=1`).
+- **Found on:** [Mario Kart 8 Deluxe](../../games/0100152000022000/README.md), two Joy-Cons on an AYANEO Pocket FIT.
+
 ### Live controller motion
 
 - **Symptom:** motion controls do nothing with a controller that has a gyroscope (Breath of the Wild: aiming with its Motion Controls option on); the six-axis sensor always lies flat.

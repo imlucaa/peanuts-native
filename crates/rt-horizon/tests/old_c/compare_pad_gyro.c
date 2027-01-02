@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-only
 // crates/rt-horizon/src/pad_gyro.rs against the C it was ported from (old_pad_motion.h): runs of samples from a controller at rest, turned, shaken, thrown, with gaps and with
-// numbers that are none, and the same bits from both after every one. Built with -ffp-contract=off (tests/test_pad_gyro_old_c.py): Rust never fuses a multiply and an add, and C
+// numbers that are none, and the same bits from both after every one. The C has no wait for an even rate (an offset over the still rate): where that wait ends, the offset is
+// checked here against the samples' own mean and the C takes it over. Built with -ffp-contract=off (tests/test_pad_gyro_old_c.py): Rust never fuses a multiply and an add, and C
 // may. It also fails when a case was never reached.
 #include "old_pad_motion.h"
 #include "pn_horizon.h"
@@ -11,7 +12,7 @@ static uint64_t rs = 88172645463325252ull;
 static uint64_t rnd(void) { rs ^= rs << 13; rs ^= rs >> 7; rs ^= rs << 17; return rs >> 7; }
 static float frnd(float by) { return ((float)(rnd() % 2000001) / 1000000.f - 1) * by; }
 static int failed;
-static long samples, first, later, still, gaps, back, odd;
+static long samples, first, later, still, gaps, back, odd, even;
 static int same(const void *a, const void *b, int n, size_t of) {   // the same bits; any NaN is like any other
     for (int i = 0; i < n; i++) {
         const char *x = (const char *)a + (size_t)i * of, *y = (const char *)b + (size_t)i * of;
@@ -28,7 +29,7 @@ int main(void) {
         pad_motion_cal a; pad_motion_cal_reset(&a);
         PnPadGyro b = {0};
         uint64_t t = rnd() % 5 ? rnd() % 1000000000000ull : 0;
-        float off[3], up[3] = {0, 0, 9.80665f}, turn[3] = {0}, noise = 0.001f; for (int i = 0; i < 3; i++) off[i] = frnd(0.03f);
+        float off[3], up[3] = {0, 0, 9.80665f}, turn[3] = {0}, noise = 0.001f; for (int i = 0; i < 3; i++) off[i] = frnd(run % 4 ? 0.03f : 0.19f);
         for (int s = 0; s < 1000; s++) {
             if (rnd() % 200 == 0) switch (rnd() % 4) {
             case 0: for (int i = 0; i < 3; i++) turn[i] = frnd(4); break;
@@ -45,14 +46,24 @@ int main(void) {
             if (rnd() % 400 == 0) { gyro[rnd() % 3] = edge[rnd() % (sizeof edge / sizeof *edge)]; odd++; }
             if (rnd() % 400 == 0) { acc[rnd() % 3] = edge[rnd() % (sizeof edge / sizeof *edge)]; odd++; }
             int had = a.have_bias; float was = a.bias[0]; int n = a.n;
+            PnPadGyro was_b = b;
             pad_motion_feed(&a, acc, gyro, t, ga, wa);
             pn_hz_pad_gyro_sample(&b, acc, gyro, t, gb, wb);
+            if (was_b.even >= 59 && t - was_b.even_since >= (was_b.found ? 5000000000ull : 1500000000ull) && !b.even && !b.samples && b.found && memcmp(was_b.offset, b.offset, sizeof b.offset)) {
+                for (int i = 0; i < 3; i++) {
+                    float mean = (float)((was_b.even_rate[i] + (double)gyro[i]) / (was_b.even + 1));
+                    if ((b.offset[i] != mean || wb[i] != gyro[i] - mean || !same(ga, gb, 3, 4)) && failed++ < 10) printf("DIFF run %d sample %d: an even rate's offset %g, mean %g\n", run, s, b.offset[i], mean);
+                    a.bias[i] = b.offset[i]; a.sum[i] = 0;
+                }
+                a.have_bias = 1; a.n = 0; a.last = t; even++; samples++;
+                continue;
+            }
             if (!(same(ga, gb, 3, 4) && same(wa, wb, 3, 4) && same(a.bias, b.offset, 3, 4) && same(a.sum, b.sum, 3, 8) && (uint32_t)a.n == b.samples && !!a.have_bias == b.found
                   && a.last == b.last && (!a.n || a.t0 == b.since)) && failed++ < 10)
                 printf("DIFF run %d sample %d: rate %g, %g; offset %g, %g; %d, %u samples\n", run, s, wa[0], wb[0], a.bias[0], b.offset[0], a.n, b.samples);
             samples++; still += a.n > 0; first += !had && a.have_bias; later += had && n && !a.n && a.bias[0] != was;
         }
     }
-    printf("%ld samples (%ld still; %ld first offsets, %ld later ones; %ld gaps, %ld clocks back, %ld odd numbers): %d differ\n", samples, still, first, later, gaps, back, odd, failed);
-    return failed != 0 || !still || !first || !later || !gaps || !back || !odd;
+    printf("%ld samples (%ld still; %ld first offsets, %ld later ones, %ld of an even rate; %ld gaps, %ld clocks back, %ld odd numbers): %d differ\n", samples, still, first, later, even, gaps, back, odd, failed);
+    return failed != 0 || !still || !first || !later || !even || !gaps || !back || !odd;
 }
