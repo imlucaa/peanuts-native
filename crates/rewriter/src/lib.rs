@@ -24,6 +24,7 @@ pub mod ue_cvar;
 pub mod ue_malloc;
 pub mod ue_region;
 pub mod x18fn;
+pub mod zbic;
 
 pub use nso::{build_uncompressed_nso, load_module, lz4_block_decompress, Module, NsoError};
 pub use patches::{

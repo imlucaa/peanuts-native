@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-only
 // Copyright (C) 2026 davdxpx
-//! NSO0 / NRO0 loader, validator, pure-Rust LZ4 block decompressor, and synthetic NSO builder.
+//! NSO0 / NRO0 loader, validator, pure-Rust LZ4 block decompressor (ZBIC: `zbic.rs`), and synthetic NSO builder.
 
 use sha2::{Digest, Sha256};
 use thiserror::Error;
@@ -200,12 +200,11 @@ pub fn load_module(d: &[u8], name: &str) -> Result<Module, NsoError> {
             let raw = &d[fo..fo + c];
             let seg_bytes = if (flags >> i) & 1 != 0 {
                 if (flags & NSO_ZSTD) != 0 {
-                    return Err(NsoError::Invalid(format!(
-                        "{name}: {} uses ZBIC (zstd) compression which requires libzbicdec",
-                        seg_names[i]
-                    )));
+                    crate::zbic::decompress(raw, sz)
+                        .map_err(|e| NsoError::Invalid(format!("{name}: {} segment: {e}", seg_names[i])))?
+                } else {
+                    lz4_block_decompress(raw, sz)?
                 }
-                lz4_block_decompress(raw, sz)?
             } else {
                 raw.to_vec()
             };
