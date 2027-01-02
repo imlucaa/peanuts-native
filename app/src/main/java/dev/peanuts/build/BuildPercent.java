@@ -345,7 +345,13 @@ final class BuildPercent {
         if (!worked) return percent();
         double pace = (1 - shown) * dt / Math.max(secondsLeft(), 1);
         double catchUp = target > shown ? (target - shown) * Math.min(1, dt / CATCH_S) : 0;
-        shown = Math.min(0.99, shown + Math.min(pace + catchUp, MAX_STEP * dt));
+        double cap = 0.99;
+        if (cur >= 0 && state[cur] == RUNNING && f[cur] <= f0[cur]
+                && !(cur == SHADERS && eta >= 0 && stage.equals("translate"))
+                && wall[cur] >= plan(cur) * (1 - f0[cur])) {
+            cap = Math.min(0.99, Math.max(shown, target));
+        }
+        shown = Math.min(cap, shown + Math.min(pace + catchUp, MAX_STEP * dt));
         return percent();
     }
 }
