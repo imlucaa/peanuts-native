@@ -6,7 +6,7 @@
 use std::io::{Cursor, Read, Seek, SeekFrom};
 
 use archives::nup::{
-    build_nup, NupBuildPackage, NupCodec, NupNode, NupPackageKind, NupReader, NupSubtree, NUP_DIR_RECORD_SIZE,
+    build_nup, set_nup_file_zstd, NupBuildPackage, NupCodec, NupNode, NupPackageKind, NupReader, NupSubtree, NUP_DIR_RECORD_SIZE,
     NUP_FILE_RECORD_SIZE, NUP_PACKAGE_RECORD_SIZE, NUP_TOC_HEADER_SIZE,
 };
 use archives::pfs0::{build_pfs0, Pfs0Reader};
@@ -591,4 +591,39 @@ fn sarc_padding_rejects_invalid_ranges() {
             Err(ArchiveError::OutOfBounds { format: "SARC", .. })
         ));
     }
+}
+
+#[test]
+fn nup_zstd_file_gives_what_its_record_says() {
+    let content = vec![0x41u8; 300_000];
+    // two RLE blocks of 128 KiB and the rest
+    let mut frame = vec![0x28, 0xb5, 0x2f, 0xfd, 0x00, 0x40];
+    for (n, last) in [(131_072u32, 0u32), (131_072, 0), (37_856, 1)] {
+        frame.extend_from_slice(&(last | 1 << 1 | n << 3).to_le_bytes()[..3]);
+        frame.push(0x41);
+    }
+    let pack = |content: &[u8]| {
+        let mut nup = build_nup(&[NupBuildPackage {
+            title_id: 0x0100_0000_0000_1000,
+            version: 0,
+            kind: NupPackageKind::Base,
+            flags: 0,
+            exefs: &[("main", b"raw")],
+            romfs: &[("big.bin", &frame)],
+        }]);
+        set_nup_file_zstd(&mut nup, &frame, content);
+        nup
+    };
+    let copy = |nup: Vec<u8>, path: (NupSubtree, &str)| {
+        let mut nup = NupReader::open(Cursor::new(nup)).unwrap();
+        let pkg = nup.select_package("").unwrap().clone();
+        let mut out = Vec::new();
+        nup.copy_file(&pkg, path.0, path.1, &mut out).map(|n| (n, out))
+    };
+    let big = (NupSubtree::Romfs, "big.bin");
+    assert_eq!(copy(pack(&content), big).unwrap(), (300_000, content.clone()));
+    assert_eq!(copy(pack(&content), (NupSubtree::Exefs, "main")).unwrap(), (3, b"raw".to_vec()));
+    assert!(matches!(copy(pack(&content[1..]), big), Err(ArchiveError::SizeLimitExceeded { .. })));
+    let longer = [&content[..], b"A"].concat();
+    assert!(matches!(copy(pack(&longer), big), Err(ArchiveError::CorruptData { format: "NUP", .. })));
 }

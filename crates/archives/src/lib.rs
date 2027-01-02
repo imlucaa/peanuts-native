@@ -95,7 +95,7 @@ pub use lzma_raw::{
 pub use nso::{NSO_MAGIC, decompress_nso_image};
 pub use nup::{
     NupBuildPackage, NupCodec, NupDirRecord, NupFileRecord, NupNode, NupPackage, NupPackageKind,
-    NupReader, NupSubtree, NupSuperblock, build_nup,
+    NupReader, NupSubtree, NupSuperblock, build_nup, set_nup_file_zstd,
 };
 pub use pfs0::{Pfs0Entry, Pfs0Reader, build_pfs0};
 pub use phyre_kit::{KIT_MAGIC, KitEntry, build_kit, parse_kit_index, read_kit_entry};

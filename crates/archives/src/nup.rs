@@ -6,7 +6,7 @@
 // engine/peanuts/peanuts_nup.c, engine/host/nup_image.h, and packer/nup.py (davdxpx, igawa6).
 
 use std::collections::{BTreeMap, HashMap};
-use std::io::{Read, Seek, SeekFrom, Write};
+use std::io::{BufReader, Read, Seek, SeekFrom, Write};
 
 use sha2::{Digest, Sha256};
 
@@ -970,6 +970,28 @@ impl<R: Read + Seek> NupReader<R> {
         BoundedReader::new(&mut self.inner, file.extent_offset, file.extent_stored)
     }
 
+    /// Writes a file node of either codec to `out`: exactly the bytes its record says.
+    pub fn copy_file_node(
+        &mut self,
+        file: &NupFileRecord,
+        out: &mut impl Write,
+    ) -> Result<u64, ArchiveError> {
+        let n = match file.codec {
+            NupCodec::Raw => copy_stream_bounded(&mut self.open_file_node(file)?, out, file.size)?,
+            NupCodec::Zstd => {
+                let extent = BufReader::with_capacity(STREAM_BUF_SIZE, self.open_file_stored_extent(file)?);
+                crate::zstd_dec::decompress_to(extent, out, file.size)?
+            }
+        };
+        if n != file.size {
+            return Err(ArchiveError::CorruptData {
+                format: "NUP",
+                detail: format!("file {:?} gives {n} bytes, its record says {}", file.name, file.size),
+            });
+        }
+        Ok(n)
+    }
+
     /// Resolves and opens a RomFS file using `peanuts_nup.c` layered semantics:
     /// checks the selected package (e.g. `update/<ver>`) first, falling back to `base`
     /// if absent (unless shadowed by a directory in the upper layer).
@@ -1014,7 +1036,7 @@ impl<R: Read + Seek> NupReader<R> {
         })
     }
 
-    /// Copies a raw file from `pkg` + `subtree` at `path` into `writer` using a 64 KiB buffer.
+    /// Copies a file from `pkg` + `subtree` at `path` into `writer` using a 64 KiB buffer.
     pub fn copy_file(
         &mut self,
         pkg: &NupPackage,
@@ -1028,8 +1050,7 @@ impl<R: Read + Seek> NupReader<R> {
                 path: path.to_string(),
             });
         };
-        let mut reader = self.open_file_node(&f)?;
-        copy_stream_bounded(&mut reader, writer, f.size)
+        self.copy_file_node(&f, writer)
     }
 
     /// Consumes the reader and returns the underlying stream.
@@ -1046,6 +1067,29 @@ pub struct NupBuildPackage<'a> {
     pub flags: u8,
     pub exefs: &'a [(&'a str, &'a [u8])],
     pub romfs: &'a [(&'a str, &'a [u8])],
+}
+
+/// For tests & fixtures: the file of a `build_nup` container that stores `frame` becomes a zstd file (codec 1) with `content`.
+pub fn set_nup_file_zstd(nup: &mut [u8], frame: &[u8], content: &[u8]) {
+    let u64_at = |b: &[u8], at: usize| u64::from_le_bytes(b[at..at + 8].try_into().expect("8 bytes")) as usize;
+    let (at, size) = (u64_at(nup, 8), u64_at(nup, 16));
+    let toc = &mut nup[at..at + size];
+    let packages = u32::from_le_bytes(toc[4..8].try_into().expect("4 bytes")) as usize;
+    let first = NUP_TOC_HEADER_SIZE as usize
+        + packages * NUP_PACKAGE_RECORD_SIZE as usize
+        + u64_at(toc, 8) * NUP_DIR_RECORD_SIZE as usize;
+    let files = u64_at(toc, 16);
+    let sha = Sha256::digest(frame);
+    let record = toc[first..]
+        .chunks_exact_mut(NUP_FILE_RECORD_SIZE as usize)
+        .take(files)
+        .find(|r| r[32..64] == sha[..])
+        .expect("a file that stores the frame");
+    record[8..16].copy_from_slice(&(content.len() as u64).to_le_bytes());
+    record[32..64].copy_from_slice(&Sha256::digest(content));
+    record[64] = NupCodec::Zstd as u8;
+    let sha = Sha256::digest(&*toc);
+    nup[24..56].copy_from_slice(&sha);
 }
 
 /// Builds a valid SHA-256-verified `.nup` container (raw codec 0 extents) for tests & fixtures.

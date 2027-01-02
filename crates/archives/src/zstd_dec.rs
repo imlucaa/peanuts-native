@@ -384,9 +384,20 @@ pub fn decompress_slice_with_limit(
 
 /// Decode one or more frames without retaining the compressed extent.
 pub fn decompress_reader_with_limit(
-    mut reader: impl std::io::BufRead,
+    reader: impl std::io::BufRead,
     max_bytes: usize,
 ) -> Result<Vec<u8>, ArchiveError> {
+    let mut out = Vec::new();
+    decompress_to(reader, &mut out, max_bytes as u64)?;
+    Ok(out)
+}
+
+/// Decodes one or more frames into `out`, at most `max_bytes`: how many bytes they gave
+pub(crate) fn decompress_to(
+    mut reader: impl std::io::BufRead,
+    out: &mut impl std::io::Write,
+    max_bytes: u64,
+) -> Result<u64, ArchiveError> {
     if reader.fill_buf()?.is_empty() {
         return Err(ArchiveError::TruncatedHeader {
             format: "Zstd",
@@ -398,8 +409,8 @@ pub fn decompress_reader_with_limit(
     let stream = DStreamGuard::new()?;
     // SAFETY: `ZSTD_DStreamOutSize` is a pure query returning the recommended block size.
     let chunk_cap = unsafe { ZSTD_DStreamOutSize() }.clamp(4096, 128 * 1024);
-    let mut chunk = vec![0u8; chunk_cap.min(max_bytes.max(1))];
-    let mut out = Vec::new();
+    let mut chunk = vec![0u8; chunk_cap.min(usize::try_from(max_bytes.max(1)).unwrap_or(chunk_cap))];
+    let mut written = 0u64;
 
     let mut last_ret = 1;
     loop {
@@ -412,10 +423,10 @@ pub fn decompress_reader_with_limit(
             size: src.len(),
             pos: 0,
         };
-        let remaining = max_bytes.saturating_sub(out.len());
+        let remaining = max_bytes.saturating_sub(written);
         let mut probe = [0u8; 1];
         let (dst_ptr, dst_cap) = if remaining > 0 {
-            let cap = remaining.min(chunk.len());
+            let cap = usize::try_from(remaining).unwrap_or(chunk.len()).min(chunk.len());
             (chunk.as_mut_ptr().cast::<c_void>(), cap)
         } else {
             (probe.as_mut_ptr().cast::<c_void>(), 1)
@@ -441,12 +452,13 @@ pub fn decompress_reader_with_limit(
             if out_buf.pos > 0 {
                 return Err(ArchiveError::SizeLimitExceeded {
                     format: "Zstd",
-                    claimed: (out.len() as u64).saturating_add(out_buf.pos as u64),
-                    limit: max_bytes as u64,
+                    claimed: written.saturating_add(out_buf.pos as u64),
+                    limit: max_bytes,
                 });
             }
         } else if out_buf.pos > 0 {
-            out.extend_from_slice(&chunk[..out_buf.pos]);
+            out.write_all(&chunk[..out_buf.pos])?;
+            written += out_buf.pos as u64;
         }
 
         if in_buf.pos == 0 && out_buf.pos == 0 {
@@ -458,7 +470,7 @@ pub fn decompress_reader_with_limit(
         reader.consume(in_buf.pos);
     }
 
-    Ok(out)
+    Ok(written)
 }
 
 #[cfg(test)]

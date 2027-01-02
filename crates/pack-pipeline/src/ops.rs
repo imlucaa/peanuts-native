@@ -14,7 +14,8 @@ use std::time::Instant;
 use archives::ArchiveError;
 use archives::bounded::{STREAM_BUF_SIZE, copy_stream_bounded};
 use archives::nup::{
-    NUP_MAGIC, NUP_NONE, NupFileRecord, NupNode, NupPackage, NupPackageKind, NupReader, NupSubtree,
+    NUP_MAGIC, NUP_NONE, NupCodec, NupFileRecord, NupNode, NupPackage, NupPackageKind, NupReader,
+    NupSubtree,
 };
 use archives::pfs0::{PFS0_MAGIC, Pfs0Reader};
 use archives::romfs::{RomFsFileEntry, RomFsReader};
@@ -559,6 +560,9 @@ fn read_module_build_id(
             let Some(file_rec) = nup_lookup_exefs_file(reader, pkg, mod_name)? else {
                 return Ok(None);
             };
+            if file_rec.codec != NupCodec::Raw {
+                return Ok(build_id_from_head(&read_module_bytes(src, mod_name)?));
+            }
             let mut stream = reader.open_file_node(&file_rec).map_err(map_archive_err)?;
             let mut head = [0u8; 0x60];
             let mut total = 0usize;
@@ -613,21 +617,10 @@ fn read_module_bytes(src: &mut PackModuleSource, mod_name: &str) -> Result<Vec<u
                     ),
                 ));
             }
-            let mut stream = reader.open_file_node(&file_rec).map_err(map_archive_err)?;
             let mut raw = Vec::with_capacity(file_rec.size as usize);
-            stream
-                .read_to_end(&mut raw)
-                .map_err(|e| PnkError::new("io", format!("read exefs/{mod_name} from NUP: {e}")))?;
-            if raw.len() as u64 != file_rec.size {
-                return Err(PnkError::new(
-                    "archive",
-                    format!(
-                        "short read for exefs/{mod_name} in NUP (got {}, expected {})",
-                        raw.len(),
-                        file_rec.size
-                    ),
-                ));
-            }
+            reader
+                .copy_file_node(&file_rec, &mut raw)
+                .map_err(map_archive_err)?;
             let digest: [u8; 32] = Sha256::digest(&raw).into();
             if digest != file_rec.sha256 {
                 return Err(PnkError::new(
@@ -1877,8 +1870,8 @@ pub fn extract_archive_to_dir(
         })?;
         for (safe, file) in plan {
             let mut writer = open_out_file(out_dir, &safe)?;
-            let mut reader = nup.open_file_node(&file).map_err(map_archive_err)?;
-            let written = copy_stream_bounded(&mut reader, &mut writer, file.size)
+            let written = nup
+                .copy_file_node(&file, &mut writer)
                 .map_err(map_archive_err)?;
             writer
                 .flush()
@@ -2611,6 +2604,49 @@ pub fn nup_has_nrr(path: &Path, selector: &str) -> Result<bool, PnkError> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A module a package stores as a zstd file gives the bytes and the build id it gives stored raw
+    #[test]
+    fn a_compressed_module_reads_as_a_raw_one() {
+        use archives::nup::{NupBuildPackage, build_nup, set_nup_file_zstd};
+        let mut module = b"NSO0".to_vec();
+        module.extend((4..=255u8).cycle().take(300));
+        let mut frame = vec![0x28, 0xb5, 0x2f, 0xfd, 0x00, 0x40]; // one raw block
+        frame.extend_from_slice(&(1 | (module.len() as u32) << 3).to_le_bytes()[..3]);
+        frame.extend_from_slice(&module);
+        let pack = |main: &[u8]| {
+            build_nup(&[NupBuildPackage {
+                title_id: 0x0100_0000_0000_1000,
+                version: 0,
+                kind: NupPackageKind::Base,
+                flags: 0,
+                exefs: &[("main", main), ("sdk", b"other")],
+                romfs: &[],
+            }])
+        };
+        let (raw, mut packed) = (pack(&module), pack(&frame));
+        set_nup_file_zstd(&mut packed, &frame, &module);
+        let mut wrong = pack(&frame);
+        let mut other = module.clone();
+        other[299] ^= 1;
+        set_nup_file_zstd(&mut wrong, &frame, &other); // the record's SHA-256 is another content's
+        let dir = std::env::temp_dir().join(format!("pn_nup_codec_{}", std::process::id()));
+        fs::create_dir_all(&dir).unwrap();
+        let read = |name: &str, bytes: &[u8]| {
+            let path = dir.join(name);
+            fs::write(&path, bytes).unwrap();
+            let mut src = resolve_pack_source(path.to_str().unwrap()).unwrap();
+            (read_module_build_id(&mut src, "main"), read_module_bytes(&mut src, "main"))
+        };
+        for (name, nup) in [("raw.nup", &raw), ("zstd.nup", &packed)] {
+            let (id, bytes) = read(name, nup);
+            assert_eq!(id.unwrap(), Some(hex::encode(&module[0x40..0x50])), "{name}");
+            assert_eq!(bytes.unwrap(), module, "{name}");
+        }
+        let err = read("wrong.nup", &wrong).1.unwrap_err();
+        fs::remove_dir_all(&dir).unwrap();
+        assert!(format!("{err:?}").contains("SHA-256 mismatch"), "{err:?}");
+    }
 
     #[test]
     fn captures_keep_sorted_sources_and_enforce_the_scan_limit() {
