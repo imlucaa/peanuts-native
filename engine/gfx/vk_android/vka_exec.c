@@ -886,7 +886,7 @@ static void hint_count(uint32_t op, const void *a) {
     if (op == OP_TILED_CACHE) { int32_t act = ((const p_tiled_cache *)a)->action; g_replay_stats.tiled[act >= 1 && act <= 6 ? act : 0]++; return; }
     const p_discard *d = a; int k = d->kind == DISCARD_DS ? 8 : d->index >= 0 && d->index < 8 ? d->index : -1;
     if (k < 0) return;
-    g_replay_stats.discard[k]++; if (vka_rp_is_open()) g_replay_stats.in_pass++;
+    g_replay_stats.discard[k]++; if (vka_rp_set_rt(NULL)) g_replay_stats.in_pass++;
 }
 static int oq_report(uint64_t ad, uint32_t t) {   // OP_REPORT_COUNTER(SAMPLES_PASSED): 1 = counted, 0 = the constant 1
     // On Qualcomm 891.14, closing the depth pass after a counted query keeps Ocarina of Time's cave geometry stable. Store and reload the attachments through vka_rp_end. The reported count and its completion fence still use the regular query path.
@@ -932,7 +932,7 @@ static int exec(const uint8_t *p, int depth) {   // 1: parked at a wait (g_pk ho
                          if (vka_memu_on()) { vka_memu_bar_met(bar_kept); if (!bar_kept) g_memu_cover = 0; }   // (the batch's entries past a barrier not taken in the pass go: vka_memu_draw.inc)
                          break;
         case OP_CLEAR_COLOR: case OP_CLEAR_DS: break;   // the pass is ended by the next draw over other targets, or the clear (vka_rp_clear)
-        case OP_DISCARD: case OP_TILED_CACHE: hint_count(h.op, a); break;   // counted only: the pass and the targets' contents stay as they are
+        case OP_DISCARD: case OP_TILED_CACHE: hint_count(h.op, a); break;   // counted, and the end of a pass with dead stores (vka_rp_set_rt); any other pass and the targets' contents stay as they are
         default: if (g_cb && !vka_state_op(&S.d, h.op, a)) vka_rp_end_why(PN_RG_END_WORK); else if (!g_cb) vka_state_op(&S.d, h.op, a); break;
         }
         if (g_cb) {

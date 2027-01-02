@@ -291,7 +291,7 @@ static struct {
     vka_img *cim[8]; uint32_t clv[8], cl0[8], cnl_ci[8]; int nci;   // the colour attachments (DM_VK_NANSCAN); PEANUTS: cnl_ci for subregion BC alias sync
     vka_img *dim;                                        // the depth / stencil attachment (vka_gbar_pass_end_imgs)
     int bc_full; uint32_t bc_x0, bc_y0, bc_x1, bc_y1;   // PEANUTS: union of draw write rects in this pass for BC alias sync
-    p_set_rt rt; int has_rt;                             // the targets it was opened for: a later SET_RT of the same targets keeps it open
+    p_set_rt rt; int has_rt, l8;                         // the targets it was opened for: a later SET_RT of the same targets keeps it open. l8: rule L8 discards what it stores (pn_vkb_targets_next)
     uint32_t cnl[8], dnl; VkExtent2D cext[8], dext;      // each attachment's layers and level size (clears in the pass must cover what they would outside it)
     int swrite, sread;                                   // a draw of the pass wrote memory (storage buffers or images, raw global stores, a geometry shader's claim), or read textures / images / gmem
     int first_square;                                    // first-frame draw into a power-of-two square offscreen colour atlas (pn_pso_is_first_square_draw)
@@ -879,7 +879,7 @@ static int rp_begin(const p_set_rt *rt, int has_rt, const p_scissor *sc, int has
     uint8_t rmask = 0; int rw_img = g_wk.has_rw_img;   // PEANUTS(upstream-candidate)
     if (R.on) {
         // SET_RT ends the pass with retention off, but feedback can begin between target changes.
-        int fits = !g_pass_keep || (same_targets && rp_area_fits(sc, has_sc, d, rt, has_rt));
+        int fits = (!g_pass_keep && R.rt.n >= 0) || (same_targets && rp_area_fits(sc, has_sc, d, rt, has_rt));
         int feedback = fits && color_feedback(sh, d, NULL);
         if (fits && !feedback) {
             if (!g_pass_keep || (!R.c_dc && !rw_img && !R.emptied)) return 1;
@@ -1073,7 +1073,7 @@ static int rp_begin(const p_set_rt *rt, int has_rt, const p_scissor *sc, int has
             int match = (int)(lfs->e->fout_types >> (2 * i) & 3) == (R.ckind[i] == 1 ? DMSH_VK_TYPE_UINT : DMSH_VK_TYPE_FLOAT);
             if (ca[i].imageView && ca[i].loadOp == VK_ATTACHMENT_LOAD_OP_LOAD && R.cnl[i] == 1 && R.cext[i].width == w && R.cext[i].height == h && !(d->color.blend_en >> i & 1) && (d->chmask.mask >> (4 * i) & 0xf) == 0xf && (lfs->e->fout_mask >> i & 1) && (lfs->fcomp[i] & 0xf) == 0xf && R.ckind[i] != 2 && match) l6e |= 1u << i;
         }
-        vka_rg_pass_ops(ca, n, dp, sp, (uint32_t)R.dwrote, R.area.extent.width, R.area.extent.height, R.samples, l6e, l6_out);
+        vka_rg_pass_ops(ca, n, dp, sp, (uint32_t)R.dwrote, R.area.extent.width, R.area.extent.height, R.samples, l6e, l6_out, &R.l8);
     }
     if (!R.classic) vk.vkCmdBeginRendering(g_cb, &ri);
     att_count(ca, n, dp, sp, s_im, (uint64_t)R.area.extent.width * R.area.extent.height * layers * R.samples);   // its load and store ops (vka_rp_end_stats)
@@ -1115,7 +1115,7 @@ static int rp_begin(const p_set_rt *rt, int has_rt, const p_scissor *sc, int has
     return 1;
 }
 int vka_pass_keep(void) { return g_pass_keep; }
-void vka_rp_set_rt(const p_set_rt *rt) { if (R.on && rt && rt_same(rt, 1, &R.rt, R.has_rt)) R.rt_cont = 1; }
+int vka_rp_set_rt(const p_set_rt *rt) { return R.on && pn_vkb_targets_next(rt, R.has_rt ? &R.rt : NULL, R.l8, &R.rt_cont, g_rg_rules); }
 // A game barrier (nvnCommandBufferBarrier) with a draw pass open. NVN orders the work before it against the work after it (ORDER_PRIMITIVES / ORDER_FRAGMENTS, the cache
 // invalidations); the replay used to end the pass there and record a full barrier, so every barrier between draws into the same targets cost a pass end, a store and a
 // load of every attachment on a tiler (the next draw reopens it with LOAD). Inside a pass Vulkan already keeps the attachment writes of draws in rasterization order, so

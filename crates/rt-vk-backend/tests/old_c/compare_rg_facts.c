@@ -31,7 +31,7 @@ void vka_rg_flush_wait(VkCommandBuffer cb);
 int vka_rg_quiet(void);
 int vka_rg_fold(const PnVkbClear *c, int n, uint32_t w, uint32_t h);
 void vka_rg_pass_ops(VkRenderingAttachmentInfo *ca, int n, VkRenderingAttachmentInfo *d, VkRenderingAttachmentInfo *s, uint32_t kept, uint32_t w, uint32_t h,
-    uint32_t smp, uint32_t elig, int *l6);
+    uint32_t smp, uint32_t elig, int *l6, int *dead);
 void nvn_tf_ctl_note(const uint8_t key[8], const void *control);
 
 #define SAY(...) printf(__VA_ARGS__)
@@ -257,7 +257,7 @@ static void pass(void) {
     int n = below(11), l6 = 77;
     for (int i = 0; i < 10; i++) ca[i] = target();
     SOME;
-    vka_rg_pass_ops(r[0] % 9 ? ca : NULL, n, r[1] % 2 ? &d : NULL, r[2] % 2 ? &s : NULL, r[3] % 9, r[4] % 99, r[5] % 99, 1 + r[6] % 2, r[7] % 3 ? r[8] % 256 : 0, r[9] % 9 ? &l6 : NULL);
+    vka_rg_pass_ops(r[0] % 9 ? ca : NULL, n, r[1] % 2 ? &d : NULL, r[2] % 2 ? &s : NULL, r[3] % 9, r[4] % 99, r[5] % 99, 1 + r[6] % 2, r[7] % 3 ? r[8] % 256 : 0, r[9] % 9 ? &l6 : NULL, NULL);
     SAY("ops of %d: %d\n", n, l6);
     for (int i = 0; i < 10; i++) said(&ca[i]);
     said(&d), said(&s);

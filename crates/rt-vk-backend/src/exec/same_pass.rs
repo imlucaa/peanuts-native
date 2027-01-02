@@ -10,7 +10,7 @@
 use rt_ir::PSetRt;
 use rt_ir::objects::PnNvnTexture;
 use rt_rendergraph::abi::{PN_RG_RULE_RT_SERIAL_KEEP, pn_rg_rule_on, pn_rg_tex_same};
-use std::ffi::c_void;
+use std::ffi::{c_int, c_void};
 use std::ptr::with_exposed_provenance;
 use std::sync::{Mutex, PoisonError};
 
@@ -121,6 +121,37 @@ pub unsafe extern "C" fn pn_vkb_targets_same(
     }
 }
 
+/// The game sets the targets `next` (null: it discards one of its targets) while a pass over `open` stays open. `goes_on`
+/// becomes 1 when they are the same. Always true: a pass is open.
+///
+/// `dead`: the render graph's rule L8 lets the pass discard what it stores, because the game goes on to other targets and
+/// then clears or discards these, or discards them right away. The next draw over other targets ends the pass, but when none
+/// of the draws in between is made (render condition, both faces culled, a skipped shader or cube face) or there is none,
+/// nothing does, and what the game draws to these targets after that would go into the pass and be discarded with it. So
+/// from other targets or a discard on, such a pass counts as over no targets (`n` -1): whatever comes next begins its own.
+///
+/// # Safety
+///
+/// Both are as for [`pn_vkb_targets_same`], `open` writable, and `goes_on` is writable.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn pn_vkb_targets_next(
+    next: *const c_void,
+    open: *mut c_void,
+    dead: c_int,
+    goes_on: *mut c_int,
+    rules: i32,
+) -> bool {
+    // SAFETY: as documented.
+    unsafe {
+        if !next.is_null() && pn_vkb_targets_same(next, open, rules) {
+            *goes_on = 1;
+        } else if let Some(open) = open.cast::<PSetRt>().as_mut().filter(|_| dead != 0) {
+            open.n = -1;
+        }
+    }
+    true
+}
+
 /// A submission begins: its passes may be narrowed again.
 #[unsafe(no_mangle)]
 pub extern "C" fn pn_vkb_area_reset() {
@@ -215,7 +246,7 @@ impl Missed {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::ptr::{from_ref, null};
+    use std::ptr::{from_ref, null, null_mut};
 
     fn texture(serial: u64) -> PnNvnTexture {
         // SAFETY: plain data, all 0.
@@ -265,6 +296,54 @@ mod tests {
         unsafe {
             assert!(pn_vkb_targets_same(null(), null(), 0));
             assert!(!pn_vkb_targets_same(from_ref(&a).cast(), null(), 0));
+        }
+    }
+
+    /// The game sets `next` while a pass over `open` stays open: whether it goes on, and the pass's targets after that.
+    fn set(next: *const PSetRt, open: &PSetRt, dead: bool) -> (bool, PSetRt) {
+        let (mut open, mut goes_on) = (*open, 0);
+        // SAFETY: the test's values.
+        unsafe {
+            pn_vkb_targets_next(
+                next.cast(),
+                (&raw mut open).cast(),
+                dead.into(),
+                &mut goes_on,
+                0,
+            );
+        }
+        (goes_on != 0, open)
+    }
+
+    #[test]
+    fn a_pass_with_dead_stores_is_not_taken_up_again() {
+        let t = [texture(1), texture(2)];
+        let (a, b) = (targets(&[at(&t[0])], at(&t[1])), targets(&[at(&t[1])], 0));
+        // its own targets again, as between the draws of one pass
+        for dead in [false, true] {
+            let (goes_on, open) = set(&a, &a, dead);
+            assert!(goes_on && same(&a, &open, 0));
+        }
+        // others: a pass that keeps what it stored may go on when the draws there were not made
+        let (goes_on, open) = set(&b, &a, false);
+        assert!(!goes_on && same(&a, &open, 0));
+        // one that discards it may not, whatever is set after that
+        let (goes_on, open) = set(&b, &a, true);
+        assert!(!goes_on && !same(&a, &open, 0) && !same(&a, &open, SERIAL));
+        let (goes_on, open) = set(&a, &open, true);
+        assert!(!goes_on && !same(&a, &open, 0) && !same(&b, &open, 0));
+        // a discard ends it too, and its targets set again do not bring it back
+        let (goes_on, open) = set(null(), &a, false);
+        assert!(!goes_on && same(&a, &open, 0));
+        let (goes_on, open) = set(null(), &a, true);
+        assert!(!goes_on && !same(&a, &open, 0));
+        assert!(!set(&a, &open, true).0);
+        // a pass without targets
+        for next in [from_ref(&a), null()] {
+            let mut goes_on = 0;
+            // SAFETY: the test's values.
+            assert!(unsafe { pn_vkb_targets_next(next.cast(), null_mut(), 1, &mut goes_on, 0) });
+            assert_eq!(goes_on, 0);
         }
     }
 

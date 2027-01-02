@@ -695,6 +695,12 @@ The replay on Metal (`engine/gfx/nvn/nvn_mtl.m`) and the Vulkan and OpenGL layer
 - **Found on:** Little Nightmares (`01002FC00412C000`, Unreal Engine 4, a provisional profile): its point lights' one-pass cube shadows (geometry shader `ffc21034b958840b`, which emits each triangle into the six faces) clear the 512x512 cube in the pass that captures the vertex shader's output; only the +X face was cleared, so the lantern's and the lighter's light passed only through that face.
 - **Check (2026-11-01):** before rebasing, the full Metal graphics suite and [Breath of the Wild's full Mac route](../../games/01007EF00011E000/README.md#layered-clear-validation-2026-11-01) passed. These local checks used an M4 Pro, macOS 27.2 and Xcode 27.2; both regression revisions used the documented `DM_ALLOW_OTHER_METAL=1` override because the installed Metal compiler was `32023.922` while the then-current lock pinned `32023.921`. After rebasing onto the Xcode 27.2 pin and #730, `t_clear_layers` and the [image-store integration regression](#image-stores-into-an-attachment-of-their-own-pass) pass. [Tears of the Kingdom's runtime comparison](../../games/0100F2C0115B6000/README.md#mac-routes) remains incomplete; its foreground-controlled repeat and Pokemon Scarlet's remaining checks were stopped at the maintainer's request. The other games and iOS remain unchecked here.
 
+### A clear lost in a pass whose stores are dead (Android)
+
+- **Symptom:** (Android) none reported; found by reading. A target the game clears and draws again would keep its old contents, or undefined ones.
+- **Cause:** the render graph's rule L8 lets a pass discard what it stores when the game goes on to other targets and then clears or discards these, or discards them right away. The replay ends that pass at the next draw over other targets. When none of those draws is made (a render condition, both faces culled, `DM_VK_DRAW_SKIP_KEY`, a cube face left out by `DM_VK_CUBE_EVERY`) or there is none, the pass stayed open, took the clear and the draws after it, and discarded them too.
+- **Fix:** general: once the game sets other targets or discards one, such a pass counts as over none (`pn_vkb_targets_next`, `crates/rt-vk-backend/src/exec/same_pass.rs`), so whatever comes next begins a pass of its own. Passes that keep what they store go on as before.
+
 ### Lazy clears folded into the next pass
 
 - **Fix:** lazy clears (`DM_NVN_LAZY_CLEAR`) fold clear-only passes into the pass that follows.

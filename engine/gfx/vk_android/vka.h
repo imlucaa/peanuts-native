@@ -655,7 +655,7 @@ struct PnRgShadowSwitches; int vka_rg_switches(struct PnRgShadowSwitches *s);   
 uint32_t vka_fmt_chan_mask(VkFormat v);           // vka_exec.c: the channels a colour format has (bit 0 red .. 3 alpha)
 // PEANUTS end
 int vka_pass_keep(void);                             // DM_VK_PASS_KEEP=0: a SET_RT ends the pass, as before
-void vka_rp_set_rt(const p_set_rt *rt);              // OP_SET_RT while a pass stays open: notes a continuation of the same targets
+int vka_rp_set_rt(const p_set_rt *rt);               // OP_SET_RT, or NULL for OP_DISCARD: whether a pass is open; notes a continuation of the same targets, or that a pass with dead stores is left for good
 int vka_rp_ub_defer(uint64_t dst, uint64_t n, const void *data);   // OP_UPDATE_UB while a pass is open (PEANUTS: or outside with DM_VK_UB_DEFER_OUTSIDE): 1 = kept for the pass's UBOs and flushed at vka_rp_end / vka_ub_flush
 void vka_ub_forget(void);   // the copies made of uniform ranges are not bound again nor built upon: a wait, before which the game may have written them (the deferred updates stay)
 void vka_ub_flush(void);   // PEANUTS: flush deferred inline uniform updates when no pass is open
@@ -677,7 +677,7 @@ typedef struct { int ci; vka_img *im; VkFormat fmt; VkImageAspectFlags asp; uint
 int vka_rg_quiet(void);   // rt-vk-backend diag/host/rg_facts.rs: rule B3, a pass begun at the record replayed may overlap the passes before it
 int vka_rg_fold(const vka_pclear *c, int n, uint32_t w, uint32_t h);   // rt-vk-backend diag/host/rg_facts.rs: DM_VK_RG_RULES L2, the queued clears the plan folds into the begin at this record, -1: none planned
 void vka_rg_pass_ops(VkRenderingAttachmentInfo *ca, int n, VkRenderingAttachmentInfo *d,
-    VkRenderingAttachmentInfo *s, uint32_t kept, uint32_t w, uint32_t h, uint32_t smp, uint32_t elig, int *l6);   // rt-vk-backend diag/host/rg_facts.rs: DM_VK_RG_RULES L6/L7/L8
+    VkRenderingAttachmentInfo *s, uint32_t kept, uint32_t w, uint32_t h, uint32_t smp, uint32_t elig, int *l6, int *dead);   // rt-vk-backend diag/host/rg_facts.rs: DM_VK_RG_RULES L6/L7/L8; dead: L8 discards what the pass stores
 void vka_clear_outside(const vka_pclear *c);         // the clear on the image, outside any pass, then a barrier
 // A clear of bound target c->ci (< 0: depth / stencil) into the render pass over those targets: an open one takes it as vkCmdClearAttachments; with none open it waits for
 // the next draw's pass (loadOp CLEAR), or is done outside when anything else comes first (vka_rp_end). 0 = not taken: the caller ends the pass and clears outside

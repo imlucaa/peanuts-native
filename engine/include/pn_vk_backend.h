@@ -8186,6 +8186,26 @@ void pn_vkb_proof_refuse(void);
 bool pn_vkb_targets_same(const void *a, const void *b, int32_t rules);
 
 /**
+ * The game sets the targets `next` (null: it discards one of its targets) while a pass over `open` stays open. `goes_on`
+ * becomes 1 when they are the same. Always true: a pass is open.
+ *
+ * `dead`: the render graph's rule L8 lets the pass discard what it stores, because the game goes on to other targets and
+ * then clears or discards these, or discards them right away. The next draw over other targets ends the pass, but when none
+ * of the draws in between is made (render condition, both faces culled, a skipped shader or cube face) or there is none,
+ * nothing does, and what the game draws to these targets after that would go into the pass and be discarded with it. So
+ * from other targets or a discard on, such a pass counts as over no targets (`n` -1): whatever comes next begins its own.
+ *
+ * # Safety
+ *
+ * Both are as for [`pn_vkb_targets_same`], `open` writable, and `goes_on` is writable.
+ */
+bool pn_vkb_targets_next(const void *next,
+                         void *open,
+                         int dead,
+                         int *goes_on,
+                         int32_t rules);
+
+/**
  * A submission begins: its passes may be narrowed again.
  */
 void pn_vkb_area_reset(void);

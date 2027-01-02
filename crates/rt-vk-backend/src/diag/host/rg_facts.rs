@@ -593,13 +593,19 @@ unsafe extern "C" fn vka_rg_pass_ops(
     samples: u32,
     elig: u32,
     l6: *mut c_int,
+    dead: *mut c_int,
 ) {
     let mut o = PnRgPassOps::default();
     // SAFETY: the caller's.
-    let (colors, ds, l6) = unsafe {
+    let (colors, ds, l6, dead) = unsafe {
         let n = if ca.is_null() { 0 } else { n.clamp(0, 8) };
         let ds = [(d.as_mut(), PN_RG_DS_DEPTH), (s.as_mut(), PN_RG_DS_STENCIL)];
-        ((0..n as usize).map(|i| &mut *ca.add(i)), ds, l6.as_mut())
+        (
+            (0..n as usize).map(|i| &mut *ca.add(i)),
+            ds,
+            l6.as_mut(),
+            dead.as_mut(),
+        )
     };
     if let Some(now) = now() {
         let present = ds
@@ -648,6 +654,9 @@ unsafe extern "C" fn vka_rg_pass_ops(
         if o.l8_ds_dc & bit != 0 {
             unread(a);
         }
+    }
+    if let Some(dead) = dead {
+        *dead = c_int::from((o.l8_col_dc | o.l8_ds_dc) != 0);
     }
     if let Some(l6) = l6 {
         *l6 = o.l6_action;
