@@ -17,7 +17,7 @@ Native ARM64 execution gives Peanuts Native a structural power advantage over JI
     +--> Power-Aware Pacing: HostPowerAwareSpinFutex (25 us wfe -> FUTEX_WAIT)
     |      Eliminates hot ALU spin-waits + keeps inactive features at 0 threads
     |
-    +--> 5s Adaptive Loop: rt-vk-backend diag/host/perf (pn_hal_live_due) -> vka_hal.c -> pn_hal_live_step
+    +--> 5s Adaptive Loop: rt-vk-backend diag/host/perf (pn_hal_live_due) -> rt-gpu-hal live.rs -> pn_hal_live_step
            3-tick hysteresis: LSFG flow 65 -> 55 -> 42 -> pause, RAM cap scaling
 ```
 
@@ -137,19 +137,19 @@ The single largest heat contributor in `v0.1.8-1` onward was unconditional GPU c
 
 ## Live 5-second thermal and memory-pressure adaptive loop
 
-To curb sustained throttling and allocator churn during long play, `rt-vk-backend diag/host/perf` drives a closed-loop thermal and memory-pressure controller across `vka_hal.c`, `crates/rt-gpu-hal/src/adaptive.rs`, and `vka_framegen.c`:
+To curb sustained throttling and allocator churn during long play, `rt-vk-backend diag/host/perf` drives a closed-loop thermal and memory-pressure controller across `crates/rt-gpu-hal/src/live.rs`, `crates/rt-gpu-hal/src/adaptive.rs`, and `rt-vk-backend diag/host/framegen.rs`:
 
 ```text
   rt-vk-backend diag/host/perf : pace_tick() every frame; pn_hal_live_due() every 5 s
        |  AThermal_getCurrentThermalStatus() + /proc/meminfo
        v
-  vka_hal.c : vka_hal_live_adapt_tick() -> pn_hal_live_step() (+ PSI / major faults)
-       |  FFI call into crates/rt-gpu-hal/src/adaptive.rs
+  rt-gpu-hal live.rs : vka_hal_live_adapt_tick() -> pn_hal_live_step() (+ PSI / major faults)
+       |  crates/rt-gpu-hal/src/adaptive.rs
        v
   pn_hal_adapt_step(&state, &sample, &advice)
        |  Immediate escalation; HYST_TICKS = 3 (15 s) step-down hysteresis
        v
-  PnAdaptiveAdvice -> vka_framegen.c (vka_fg_frame) & HAL cache/staging caps
+  PnAdaptiveAdvice -> framegen.rs (vka_fg_frame) & HAL cache/staging caps
        - lsfg_flow_pct: 65 -> 55 -> 42 -> pause_lsfg = true (Critical)
        - staging_burst_pct: 100 -> 75 -> 50 -> 25
        - gpu_floor_cap_pct: 100 -> 75 -> 40 -> 0
@@ -158,7 +158,7 @@ To curb sustained throttling and allocator churn during long play, `rt-vk-backen
 
 ### Thermal and memory thresholds (`adaptive.rs`) and FFI contract
 
-`vka_hal.c:vka_hal_live_adapt_tick()` samples `/proc/meminfo` (`MemTotal`, `MemAvailable`) and passes it with `android_thermal_status` and the observed frame period (`frame_ms_tenths`, `target_frame_ms_tenths`) to `pn_hal_live_step` (`crates/rt-gpu-hal/src/live.rs`), which adds the kernel's memory pressure (`/proc/pressure/memory`, else major faults per second), steps the controller under its own lock, keeps the advice for `pn_hal_live_cache_trim`, `pn_hal_live_staging_burst_pct` and `pn_hal_floor_top`, and writes the `hal-adapt` line; the C side then publishes lock-free atomics (`g_live_lsfg_flow`, `g_live_lsfg_paused`, `g_live_thermal_lvl`, `g_live_mem_press`):
+`vka_hal_live_adapt_tick()` (`crates/rt-gpu-hal/src/live.rs`) samples `/proc/meminfo` (`MemTotal`, `MemAvailable`) and passes it with `android_thermal_status` and the observed frame period (`frame_ms_tenths`, `target_frame_ms_tenths`) to `pn_hal_live_step`, which adds the kernel's memory pressure (`/proc/pressure/memory`, else major faults per second), steps the controller under its own lock, keeps the advice for `pn_hal_live_cache_trim`, `pn_hal_live_staging_burst_pct` and `pn_hal_floor_top`, and writes the `hal-adapt` line; the tick then publishes lock-free atomics (`LIVE_LSFG_FLOW`, `LIVE_LSFG_PAUSED`, `LIVE_THERMAL_LVL`):
 
 ```c
 typedef struct PnAdaptiveSample {
@@ -197,7 +197,7 @@ The live tick passes `temp_c_tenths = 0`: Android's status and headroom alone de
 
 Escalation is immediate whenever a 5-second sample crosses into a higher severity level; recovery requires `3` consecutive relief ticks (`15` seconds at the controller's own 5 s tick) so transient thermal or memory spikes never flap frame generation or staging budgets.
 
-### LSFG optical-flow stepping (`vka_framegen.c`)
+### LSFG optical-flow stepping (`rt-vk-backend diag/host/framegen.rs`)
 
 `PnAdaptiveAdvice` emits four coordinated throttling levers (`lsfg_flow_pct`, `staging_burst_pct`, `cache_trim_level`, `gpu_floor_cap_pct`) plus `pause_lsfg`:
 
@@ -208,7 +208,7 @@ Escalation is immediate whenever a 5-second sample crosses into a higher severit
 | `Hot` (`Normal` / `Tight`) | `42%` (`65 * 65 / 100`) | `50%` | `40%` | `0` / `1` | `false` |
 | `Critical` (thermal or memory) | `0%` (paused) | `25%` | `0%` | `2` (on mem `Critical`) | `true` |
 
-`vka_fg_frame()` polls `vka_hal_live_lsfg_flow_pct()` and `vka_hal_live_lsfg_paused()`, pausing frame synthesis cleanly while preserving the swapchain and `lslab` pool so generation resumes without stutter once temperatures or available RAM recover.
+`vka_fg_frame()` polls `vka_hal_live_lsfg_flow_pct()` and `vka_hal_live_lsfg_paused()`, pausing frame synthesis cleanly while preserving the swapchain and the slab pool so generation resumes without stutter once temperatures or available RAM recover.
 
 ## Adaptive-HAL image cache RAM ceilings (`rt-texture texlimit.rs` / `vka_tex.c`)
 
