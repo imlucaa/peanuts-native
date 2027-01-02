@@ -4398,6 +4398,11 @@ void nxhost_input_device_setup(int device,
                                int invert_right);
 
 /**
+ * Radial stick anti-deadzone for all connected controllers, live while playing (0 to 0.9 each).
+ */
+void nxhost_input_anti_deadzone(float left, float right);
+
+/**
  * One sample of a gamepad's own motion sensors (the launcher reads them, PadMotion.java): its accelerometer (m/s², Android's specific force) and gyroscope (rad/s) in the controller's
  * frame, as its player's six-axis sensor, the offset at rest taken off the gyroscope. False when controllers' motion is off: the launcher then stops reading. A device without a
  * player yet is dropped; the phone's own sensors stay the fallback for player 1 while no controller's motion arrives.

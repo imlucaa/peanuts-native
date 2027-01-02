@@ -312,7 +312,11 @@ public final class GameSettings {
         // ---- Controls ----
         controls.add(new Ui.Setting(a, "📳", "Rumble", null).toggle(a, Prefs.rumble(a, id), (b, on) -> Prefs.rumble(a, id, on)).says("The controller, or the phone without one", "No rumble"));
         controls.add(new Ui.Setting(a, "🕹️", "Button mapping", v -> PadMapUi.forGame(a, g, again)).value(PadMapUi.label(a, id)).chevron(a));
-        controls.add(new Ui.Setting(a, "🎯", "Stick dead zones", v -> StickDeadZones.edit(a, id, again)).value(StickDeadZones.label(a, id)).chevron(a));
+        controls.add(new Ui.Setting(a, "🎯", "Stick dead zones", v -> StickDeadZones.edit(a, id, again)).value(StickDeadZones.label(a, id)).note("Ignores small tilts to stop drift").chevron(a));
+        controls.add(new Ui.Setting(a, "🎯", "Stick anti-deadzone", v -> antiDeadzone(a, g, again))
+                .value(Prefs.antiDeadzoneLabel(Prefs.antiDeadzoneLeft(a, id), Prefs.antiDeadzoneRight(a, id)))
+                .note("Counteracts a game's built-in dead zone so sticks respond sooner")
+                .chevron(a));
         controls.add(new Ui.Setting(a, "🎮", "On-screen controller", v -> TouchPage.open(a, id, g.name)).value(TouchPage.gameLabel(a, id)).chevron(a));   // this game's own settings and layout
         java.util.Map<String, ?> touch = Prefs.open(a, "touch_controls").getAll();
         if (dev.peanuts.touch.KitLayouts.offered(touch, id))   // its build kit brought layouts, or the player made one: which one the game draws
@@ -999,6 +1003,29 @@ public final class GameSettings {
     private static void motionSens(MainActivity a, Game g, Runnable done) {   // the phone's gyro scale (Prefs.MOTION_PCT, DM_MOTION_SENS); read when the game starts
         StepSlider.dialog(a, "Motion sensitivity", " · " + g.name, Prefs.MOTION_NAMES, Prefs.motionSens(a, g.titleId), "Slower", "Faster",
                           Prefs.MOTION_NAMES[Prefs.MOTION_DEFAULT], Prefs.ownMotionSens(a, g.titleId), v -> Prefs.motionSens(a, g.titleId, v), done);
+    }
+
+    private static void antiDeadzone(MainActivity a, Game g, Runnable done) {   // per-game stick anti-deadzone (DM_PAD_ANTI_DEADZONE), live in-game
+        String id = g.titleId;
+        dev.peanuts.ui.Sheet sheet = dev.peanuts.ingame.Pop.sheet(a, "controller", "Stick anti-deadzone");
+        dev.peanuts.ui.Sheet.Body body = new dev.peanuts.ui.Sheet.Body(sheet.getContext());
+        body.text("Boosts small stick tilts past a game's built-in dead zone so movement or aiming responds sooner.");
+        int[] pct = {Prefs.antiDeadzoneLeft(a, id), Prefs.antiDeadzoneRight(a, id)};
+        dev.peanuts.ui.Sheet.Slider left = body.group(dev.peanuts.ui.Sheet.slider(body.getContext(), "Left stick",
+                Prefs.ANTI_DZ_NAMES, pct[0], Prefs.ANTI_DZ_NAMES[0], Prefs.ANTI_DZ_NAMES[Prefs.ANTI_DZ_MAX], i -> pct[0] = i));
+        dev.peanuts.ui.Sheet.Slider right = body.group(dev.peanuts.ui.Sheet.slider(body.getContext(), "Right stick",
+                Prefs.ANTI_DZ_NAMES, pct[1], Prefs.ANTI_DZ_NAMES[0], Prefs.ANTI_DZ_NAMES[Prefs.ANTI_DZ_MAX], i -> pct[1] = i));
+        left.bar.setKeyProgressIncrement(1);
+        right.bar.setKeyProgressIncrement(1);
+        body.note("Dead zone stops drift. Anti-deadzone counteracts a game's own dead zone when a stick feels unresponsive near the centre.");
+        sheet.setView(body).setPositiveButton("Save", (d, w) -> {
+            Prefs.antiDeadzone(a, id, pct[0], pct[1]);
+            done.run();
+        }).setNeutralButton("Reset", (d, w) -> {
+            Prefs.antiDeadzone(a, id, 0, 0);
+            done.run();
+        }).setNegativeButton("Cancel", null);
+        dev.peanuts.ingame.Pop.show(a, sheet, 480, left.bar);
     }
     private static void drs(MainActivity a, Game g, Runnable done) {   // the render size's range (Prefs.DRS), from the next start; the in-game panel changes it live
         DrsSlider.dialog(a, " · " + g.name, Prefs.drs(a, g.titleId), firstLabel(recLabel(Prefs.DRS_NAMES, Recommend.DRS_VALUES, Prefs.rec(a, g.titleId, Recommend.DRS)), Prefs.DRS_NAMES[Prefs.drs(a)]), Prefs.ownDrs(a, g.titleId), v -> Prefs.drs(a, g.titleId, v), done);

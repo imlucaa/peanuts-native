@@ -92,6 +92,7 @@ int32_t nxhost_auto_status(char *out, int32_t n);   // crates/rt-scheduler rate_
 #pragma weak nxhost_input_device_player
 #pragma weak nxhost_input_device_first
 #pragma weak nxhost_input_device_setup
+#pragma weak nxhost_input_anti_deadzone
 #pragma weak nxhost_rumble_callback
 #pragma weak nxhost_rumble_route
 #pragma weak nxhost_fps_limit_set
@@ -544,6 +545,9 @@ JNIEXPORT void JNICALL Java_dev_peanuts_app_Native_deviceRemoved(JNIEnv *env, jc
 JNIEXPORT void JNICALL Java_dev_peanuts_app_Native_deviceSetup(JNIEnv *env, jclass cls, jint device, jstring map, jfloat dzl, jfloat dzr, jfloat rl, jfloat rr, jint inv) {
     (void)cls; if (!nxhost_input_device_setup) return;
     char *m = map ? jstr(env, map) : NULL; nxhost_input_device_setup(device, m, dzl, dzr, rl, rr, inv); free(m);
+}
+JNIEXPORT void JNICALL Java_dev_peanuts_app_Native_antiDeadzone(JNIEnv *env, jclass cls, jfloat l, jfloat r) {
+    (void)env; (void)cls; if (nxhost_input_anti_deadzone) nxhost_input_anti_deadzone(l, r);
 }
 JNIEXPORT jboolean JNICALL Java_dev_peanuts_app_Native_key(JNIEnv *env, jclass cls, jint device, jint keycode, jboolean down) {
     (void)env; (void)cls; return nxhost_input_key ? nxhost_input_key(device, keycode, down) : JNI_FALSE;

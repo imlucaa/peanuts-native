@@ -44,6 +44,8 @@ public final class GameHelp {
         // Controls
         m.put("Rumble", "Lets this game rumble the controller, or the phone when no controller is connected.");
         m.put("Button mapping", "Which button of your controller presses which Switch button, for this game. Default follows Settings.");
+        m.put("Stick dead zones", "Ignores small stick movements to stop drift, per stick. Default follows each controller's dead zone.");
+        m.put("Stick anti-deadzone", "Counteracts a game's own built-in stick dead zone so sticks respond sooner near the centre. Applies live in-game.");
         m.put("On-screen controller", "The touch buttons for this game: its own Show, Size, sticks and layout. What is not set here follows Settings.");
         m.put("Controller layout", "Which touch layout this game uses: the one for all games, your own for it, or one its build kit brought. A kit's layout is never changed; editing it makes it yours.");
         m.put("Motion sensitivity", "How far the phone's gyro turns the aim. From the next start.");

@@ -78,6 +78,9 @@ public final class Native {
     /** One controller's own setup (the Controllers page): its button map (as DM_PAD_MAP, "" for the default), each stick's dead zone (< 0: the default) and range (<= 0: 1), the right stick's inverted axes (1 left / right, 2 up / down); at once */
     static native void deviceSetup(int device, String map, float deadzoneLeft, float deadzoneRight, float rangeLeft, float rangeRight, int invertRight);
 
+    /** Per-game radial stick anti-deadzone (0..0.9 each), live from the in-game panel. */
+    static native void antiDeadzone(float left, float right);
+
     /** A gamepad / D-pad key; true when it is a pad button (the event is consumed). */
     static native boolean key(int device, int keyCode, boolean down);
 

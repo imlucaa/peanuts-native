@@ -301,7 +301,7 @@ public final class Prefs {
     /** The recommended frame rate cap as the launcher stores it (Recommend.cap), null for none */
     static Integer recCap(Context c, String titleId) { return Recommend.cap(rec(c, titleId, Recommend.FPS_CAP), limited(titleId)); }
     /** Game settings › Reset to defaults: every choice of the game's own back to the main screen's default (Extra environment's lines stay) */
-    static final String[] GAME_SETTINGS = {"pad_dz_left", "pad_dz_right", "window", "render_pct", "gfx_quality", "fps_cap", "gpu_driver", "gpu_ts", "pause_return", "ndsr_choice2", "ndsr_sharp", "drs2", "ram_saver", "decouple", "hold60", "full_vegetation", "gsr2_clarity", "dlss_sharp", "dlss_mode", "scene_res", "res_preset", "aspect", "cheats", "console_mode", "res_scale", "fg_choice", "lsfg"};   // console_mode (ScreenMode), res_scale (ResScale); fg_choice: the frame generator (Lsfg.choice), lsfg: its older on / off (moved by Lsfg.migrate)
+    static final String[] GAME_SETTINGS = {"pad_dz_left", "pad_dz_right", "pad_anti_dz_l", "pad_anti_dz_r", "window", "render_pct", "gfx_quality", "fps_cap", "gpu_driver", "gpu_ts", "pause_return", "ndsr_choice2", "ndsr_sharp", "drs2", "ram_saver", "decouple", "hold60", "full_vegetation", "gsr2_clarity", "dlss_sharp", "dlss_mode", "scene_res", "res_preset", "aspect", "cheats", "console_mode", "res_scale", "fg_choice", "lsfg"};   // console_mode (ScreenMode), res_scale (ResScale); fg_choice: the frame generator (Lsfg.choice), lsfg: its older on / off (moved by Lsfg.migrate)
     static void resetGame(Context c, String titleId) {
         SharedPreferences.Editor e = of(c).edit();
         for (String k : GAME_SETTINGS) e.remove(gameKey(k, titleId));
@@ -640,6 +640,44 @@ public final class Prefs {
     /** null removes the game's own choice */
     static void motionSens(Context c, String titleId, Integer v) {
         if (v == null) of(c).edit().remove(gameKey("motion_pct", titleId)).commit(); else of(c).edit().putInt(gameKey("motion_pct", titleId), MOTION_PCT[v]).commit();
+    }
+    /** Per-game radial stick anti-deadzone (0..50%, 0 = Off); DM_PAD_ANTI_DEADZONE on start, Native.antiDeadzone live in-game. */
+    static final int ANTI_DZ_MAX = 50;
+    static final String[] ANTI_DZ_NAMES = antiDzNames();
+    private static String[] antiDzNames() {
+        String[] out = new String[ANTI_DZ_MAX + 1];
+        out[0] = "Off";
+        for (int i = 1; i <= ANTI_DZ_MAX; i++) out[i] = i + "%";
+        return out;
+    }
+    private static int clampAntiDz(int pct) { return Math.max(0, Math.min(ANTI_DZ_MAX, pct)); }
+    static int antiDeadzoneLeft(Context c, String titleId) { return clampAntiDz(of(c).getInt(gameKey("pad_anti_dz_l", titleId), 0)); }
+    static int antiDeadzoneRight(Context c, String titleId) { return clampAntiDz(of(c).getInt(gameKey("pad_anti_dz_r", titleId), 0)); }
+    static void antiDeadzone(Context c, String titleId, int leftPct, int rightPct) {
+        SharedPreferences.Editor e = of(c).edit();
+        int l = clampAntiDz(leftPct), r = clampAntiDz(rightPct);
+        String lk = gameKey("pad_anti_dz_l", titleId), rk = gameKey("pad_anti_dz_r", titleId);
+        if (l == 0) e.remove(lk); else e.putInt(lk, l);
+        if (r == 0) e.remove(rk); else e.putInt(rk, r);
+        e.commit();
+    }
+    static String antiDeadzoneLabel(int leftPct, int rightPct) {
+        int l = clampAntiDz(leftPct), r = clampAntiDz(rightPct);
+        if (l == 0 && r == 0) return "Off";
+        if (l == r) return l + "%";
+        return "L " + l + "% / R " + r + "%";
+    }
+    static String antiDeadzoneEnvValue(int leftPct, int rightPct) {
+        int l = clampAntiDz(leftPct), r = clampAntiDz(rightPct);
+        if (l == 0 && r == 0) return null;
+        return String.format(java.util.Locale.ROOT, "%.2f,%.2f", l / 100f, r / 100f);
+    }
+    static void appendPadEnv(Context c, String id, java.util.List<String> env) {
+        String padMap = padMap(c, id);   // Button mapping (Game settings, Settings): wins over the label swap's A/B for the buttons it names
+        if (!padMap.isEmpty()) env.add("DM_PAD_MAP=" + padMap);
+        env.add("DM_MOTION_SENS=" + motionFactor(c, id));   // Game settings › Controls › Motion sensitivity (the phone's gyro, 50 % unless the player chose; env.txt lines come later and win)
+        String antiDz = antiDeadzoneEnvValue(antiDeadzoneLeft(c, id), antiDeadzoneRight(c, id));
+        if (antiDz != null) env.add("DM_PAD_ANTI_DEADZONE=" + antiDz);
     }
     static boolean pauseOnReturn(Context c, String titleId) { return of(c).getBoolean(gameKey("pause_return", titleId), true); }
     static void pauseOnReturn(Context c, String titleId, boolean on) { of(c).edit().putBoolean(gameKey("pause_return", titleId), on).commit(); }

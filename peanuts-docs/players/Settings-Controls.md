@@ -173,6 +173,12 @@ Open **Game > Controls > Stick dead zones** on the game page or **Controls > Sti
 
 Each stick can use **Default** (the controller model's setting under **Controllers > Sticks**) or a value from **0%** to **40%**. **0%** turns the dead zone off. **Save** applies your choices to every physical controller in this game, including during play. **Reset** restores both sticks to **Default** for this game. On-screen sticks keep their own settings.
 
+## Stick anti-deadzone
+
+Open **Game > Controls > Stick anti-deadzone** on the game page, or use the **Left stick anti-deadzone** and **Right stick anti-deadzone** sliders under **Controls** in the quick menu.
+
+Dead zone stops stick drift; anti-deadzone counteracts a game's own built-in dead zone when a stick feels unresponsive near the centre. Each stick can be set from **Off** to **50%**, and changes in the quick menu apply live while you play. **Reset** returns both sticks to **Off**. An explicit `DM_PAD_ANTI_DEADZONE` value in Advanced switches or `env.txt` still overrides it.
+
 ## Button mapping
 - **What it does:** one row per Switch button with the controller button that presses it. Tap a row, then press a button on the controller; it swaps with the one it replaces. **Save** stores it, **Reset to default** drops it. The on-screen controls are not changed.
 - **When to toggle:** when your controller's layout differs from the game's expectation.

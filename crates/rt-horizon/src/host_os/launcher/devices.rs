@@ -468,6 +468,10 @@ impl Devices {
     }
 }
 
+fn clamp_anti(v: f32) -> f32 {
+    if v >= 0.0 { v.min(0.9) } else { 0.0 }
+}
+
 /// "%f,%f", 0 to 0.9 each; one number is both sticks'.
 fn anti_dead_zone() -> [f32; 2] {
     let Some(spec) = env_store::pad_anti_dead_zone() else {
@@ -479,7 +483,7 @@ fn anti_dead_zone() -> [f32; 2] {
     if n == 1 {
         r = l;
     }
-    let anti = [l, r].map(|v| if v >= 0.0 { v.min(0.9) } else { 0.0 });
+    let anti = [l, r].map(clamp_anti);
     if anti[0] > 0.0 || anti[1] > 0.0 {
         log(format_args!(
             "input: DM_PAD_ANTI_DEADZONE={:.3},{:.3}",
@@ -867,6 +871,25 @@ pub unsafe extern "C" fn nxhost_input_device_setup(
     }
 }
 
+/// Radial stick anti-deadzone for all connected controllers, live while playing (0 to 0.9 each).
+#[unsafe(no_mangle)]
+pub extern "C" fn nxhost_input_anti_deadzone(left: f32, right: f32) {
+    let anti = [clamp_anti(left), clamp_anti(right)];
+    {
+        let mut input = input();
+        let devices = &mut input.devices;
+        devices.anti_dead_zone = Some(anti);
+        let mask = pn_hz_slot_mask(&devices.slots);
+        for player in (0..PLAYERS).filter(|p| mask >> p & 1 != 0) {
+            devices.publish(player);
+        }
+    }
+    log(format_args!(
+        "input: stick anti-deadzone {:.2}, {:.2}",
+        anti[0], anti[1]
+    ));
+}
+
 /// Whether the controllers' own motion is off; -1 not read yet.
 static MOTION_OFF: AtomicI32 = AtomicI32::new(-1);
 
@@ -913,4 +936,29 @@ pub unsafe extern "C" fn nxhost_input_motion(
         unsafe { dm_motion_set(p as c_int, acc.as_ptr(), rate.as_ptr()) };
     }
     true
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn clamp_anti_bounds() {
+        assert_eq!(clamp_anti(-0.5), 0.0);
+        assert_eq!(clamp_anti(f32::NAN), 0.0);
+        assert_eq!(clamp_anti(0.0), 0.0);
+        assert_eq!(clamp_anti(0.3), 0.3);
+        assert_eq!(clamp_anti(0.9), 0.9);
+        assert_eq!(clamp_anti(1.5), 0.9);
+    }
+
+    #[test]
+    fn live_anti_deadzone_updates_and_env_reset_clears() {
+        nxhost_input_anti_deadzone(0.0, 0.3);
+        assert_eq!(input().devices.anti_dead_zone, Some([0.0, 0.3]));
+        nxhost_input_anti_deadzone(-0.2, 1.4);
+        assert_eq!(input().devices.anti_dead_zone, Some([0.0, 0.9]));
+        input().devices.environment_set();
+        assert_eq!(input().devices.anti_dead_zone, None);
+    }
 }

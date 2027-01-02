@@ -833,8 +833,12 @@ final class SidePanel extends FrameLayout {
             playerOne(k, ga);
             if (ga.joyCons.any()) k.choice(ID_JOYCONS, "controller", "Joy-Cons", "A left and a right one as one player's pair, or each for its own player, held sideways.",
                     new String[] {"Together", "One each"}, Prefs.joyConsTogether(act) ? 0 : 1, i -> { ga.joyCons.together(i == 0); restyle(ID_JOYCONS); });
-            k.open(ID_DEAD_ZONES, "controller", "Stick dead zones", "Ignore small stick movements in this game.", StickDeadZones.label(act, g),
+            k.open(ID_DEAD_ZONES, "controller", "Stick dead zones", "Ignores small stick tilts to stop drift.", StickDeadZones.label(act, g),
                     () -> StickDeadZones.edit(act, g, () -> { ga.refreshPadSetups(); restyle(ID_DEAD_ZONES); }));
+            k.slider(0, "controller", "Left stick anti-deadzone", "Boosts tiny left-stick tilts past the game's built-in dead zone so movement responds sooner.", Prefs.ANTI_DZ_MAX, Prefs.antiDeadzoneLeft(act, g), i -> Prefs.ANTI_DZ_NAMES[i],
+                    i -> { int r = Prefs.antiDeadzoneRight(act, g); Prefs.antiDeadzone(act, g, i, r); Native.antiDeadzone(i / 100f, r / 100f); });
+            k.slider(0, "controller", "Right stick anti-deadzone", "Boosts tiny right-stick tilts past the game's built-in dead zone so aiming responds sooner.", Prefs.ANTI_DZ_MAX, Prefs.antiDeadzoneRight(act, g), i -> Prefs.ANTI_DZ_NAMES[i],
+                    i -> { int l = Prefs.antiDeadzoneLeft(act, g); Prefs.antiDeadzone(act, g, l, i); Native.antiDeadzone(l / 100f, i / 100f); });
             int moved = Prefs.ownPadMap(act, g) ? PadMap.parse(Prefs.padMap(act, g), 0).moved(PadMap.parse(Prefs.padMap(act), 0)) : 0;   // against Settings' mapping, which a game without its own has
             k.open(ID_MAP, "buttons", "Button mapping", "Which button does what in this game.", moved == 0 ? "Default" : moved + " changed", () -> PadMapUi.forGame(act, ga.game(), () -> restyle(ID_MAP))).sub("From the next start");
         }

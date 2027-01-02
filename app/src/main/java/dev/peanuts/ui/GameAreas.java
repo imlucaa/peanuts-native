@@ -78,7 +78,7 @@ public final class GameAreas {
         group(GRAPHICS, "Speed", "Frame rate cap", "gauge", "Hold 60 fps", "lock", "Full game speed", "fast-forward", "Dynamic resolution", "dynamic", "Frame generation", "frame-gen");
         group(OPTIONS, "Game options", "Switch 2 Edition", "cartridge", "Full vegetation", "leaf", "Hidden layers off", "layers", "Cheats", "mods",
                 "Cheat files", "folder", "Link Play", "link", "Game language", "language", "amiibo", "amiibo");
-        group(CONTROLS, "Controls", "Rumble", "rumble", "Button mapping", "buttons", "On-screen controller", "touch-controls", "Controller layout", "layers", "Motion sensitivity", "aim");
+        group(CONTROLS, "Controls", "Rumble", "rumble", "Button mapping", "buttons", "Stick dead zones", "controller", "Stick anti-deadzone", "controller", "On-screen controller", "touch-controls", "Controller layout", "layers", "Motion sensitivity", "aim");
         group(COMPANION, "Companion", "Companion", "companion", "Show the companion", "tv-companion");
         group(SAVES, "Saves", "Back up saves", "save-up", "Export save as .zip", "pack-out", "Restore saves", "history", "Import save", "save-down", "Cloud saves", "sync", "Copy to another user", "users",
                 "Delete save data", "trash");

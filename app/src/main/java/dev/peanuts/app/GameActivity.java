@@ -804,9 +804,7 @@ public final class GameActivity extends Activity implements SurfaceHolder.Callba
         if (Prefs.skipLayersGame(id) && Prefs.skipLayers(this, id)) env.add("DM_VK_SKIP_FS=" + Prefs.skipLayersKeys(id));   // Game settings › Speedhack: Turn off hidden layers
         env.add("DM_VK_PSO_ASYNC=" + (Prefs.psoAsync(this, id) ? 2 : 0));   // Game settings › Background pipelines (an env.txt line of the player's comes later and wins)
         if (Prefs.ramSaver(this, id)) RamSaver.appendEnv(env);   // Game settings › RAM saver: file-backed pools and aggressive texture reclaim (RamSaver.java); lines of env.txt or the game's own come later and win
-        String padMap = Prefs.padMap(this, id);   // Button mapping (Game settings, Settings): wins over the label swap's A/B for the buttons it names
-        if (!padMap.isEmpty()) env.add("DM_PAD_MAP=" + padMap);
-        env.add("DM_MOTION_SENS=" + Prefs.motionFactor(this, id));   // Game settings › Controls › Motion sensitivity (the phone's gyro, 50 % unless the player chose; env.txt lines come later and win)
+        Prefs.appendPadEnv(this, id, env);   // DM_PAD_MAP, DM_MOTION_SENS, DM_PAD_ANTI_DEADZONE (env.txt / Advanced lines come later and win)
         if (Prefs.stretch(this, id)) env.add("DM_VK_STRETCH=1");   // Game settings › Display › Stretch to screen (or the in-game panel's Picture rows)
         String aspect = Prefs.aspect(this, id), variant = aspect == null || Profile.of(id) == null ? null : Profile.of(id).aspectVariant(aspect);
         // aspect_plan rows (rt-memory aspect_plan.rs) are exact-build: pass them, and a shape, only for a main build they name
