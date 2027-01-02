@@ -1018,7 +1018,8 @@ mod tests {
         MODES[fd as usize].store((READ | WRITE_OR_APPEND) as u8, Relaxed);
 
         assert_eq!(open_mode(out(0)), 0);
-        assert_eq!(open_mode(out(1 << 58)), 0);
+        assert_eq!(open_mode(out(1 << 58)), READ);
+        assert_eq!(open_mode(out(1 << 59)), 0);
         assert_eq!(open_mode(out(DESCRIPTORS as u64 + fd as u64)), 0);
         assert_eq!(open_mode(out(fd as u64)), READ | WRITE_OR_APPEND);
 
