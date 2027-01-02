@@ -40,6 +40,7 @@ public final class BuildPercentJvmTest {
         steps();
         splitScansAgain();
         startsOver();
+        silentSplitPastPlan();
         System.out.println("ok");
     }
 
@@ -530,5 +531,25 @@ public final class BuildPercentJvmTest {
         check(mid >= 45 && mid <= 55, "half the shaders made is about half of their step: " + mid + " %");
         check(bar > mid + 5, "the bar, with the steps before, ahead of the shaders' own percent: " + bar + " % and " + mid + " %");
         System.err.println("half the shaders: the bar " + bar + " %, the shaders step " + mid + " %");
+    }
+
+    /** A silent split (total == 0) running far past FALLBACK (60 s) never collapses to 3 s or pins at 99 %, and catches up once it ends */
+    private static void silentSplitPastPlan() {
+        BuildPercent b = new BuildPercent(null, 2_000, false);
+        Sim s = new Sim(b);
+        s.took(b.skip(BuildPercent.IMPORT, s.now));
+        s.stepOver(0, 1, 3);
+        s.stepOver(1, 2, 10);
+        s.step = 2;
+        s.st[2] = "running";
+        s.total[2] = 0;
+        int before = s.run(300);
+        check(before <= 80, "a silent split past plan stays well below 99 %: " + before + " %");
+        check(b.stepPercent(BuildPercent.SPLIT) <= 80, "the split's own percent stays <= 80 % with no count: " + b.stepPercent(BuildPercent.SPLIT));
+        s.st[2] = "done";
+        s.done[2] = 1;
+        s.total[2] = 1;
+        int after = s.run(25);
+        check(after > before, "and catches up once the split ends: " + before + " -> " + after + " %");
     }
 }

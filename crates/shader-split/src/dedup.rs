@@ -7,7 +7,7 @@
 
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 
-use sha2::{Digest, Sha256};
+use archives::sha256_raw::sha256;
 
 use crate::error::SplitError;
 use crate::extract::{ExtractedShader, ExtractedSpirv};
@@ -122,7 +122,7 @@ fn main_own(s: &str) -> bool {
 /// The hash of a control section at the length it states at +0x20.
 fn ctl_sum(ctl: &[u8]) -> [u8; 32] {
     let n = u32_le(ctl, 0x20).map_or(ctl.len(), |n| n as usize);
-    Sha256::digest(&ctl[..n.min(ctl.len())]).into()
+    sha256(&ctl[..n.min(ctl.len())])
 }
 
 /// Streaming content-hashed shader deduplicator matching `Shaders` + `split_tables` semantics.
@@ -521,4 +521,22 @@ pub struct SplitOutput {
     pub pairs: BTreeSet<(String, String)>,
     pub pso_pairs: BTreeSet<(String, String)>,
     pub spirv: Vec<ExtractedSpirv>,
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use sha2::{Digest, Sha256 as RefSha256};
+
+    #[test]
+    fn ctl_sum_matches_sha2() {
+        let mut ctl = vec![0x33u8; 0x80];
+        ctl[0x20..0x24].copy_from_slice(&(0x60u32).to_le_bytes());
+        let want: [u8; 32] = RefSha256::digest(&ctl[..0x60]).into();
+        assert_eq!(ctl_sum(&ctl), want);
+
+        ctl[0x20..0x24].copy_from_slice(&(0x200u32).to_le_bytes());
+        let want_clamped: [u8; 32] = RefSha256::digest(&ctl).into();
+        assert_eq!(ctl_sum(&ctl), want_clamped);
+    }
 }

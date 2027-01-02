@@ -7,7 +7,7 @@
 
 use std::io::Write;
 
-use sha2::{Digest, Sha256};
+use archives::sha256_raw::Sha256;
 
 use crate::error::SplitError;
 
@@ -160,9 +160,9 @@ pub fn key_ctl(ctl: &[u8], key_skip: (usize, usize)) -> Vec<u8> {
 /// Computes the 16-hex-char `dm_ctl_sha16` shader key (`sha256(key_ctl + code)[:16]`).
 pub fn skey(ctl: &[u8], code: &[u8], key_skip: (usize, usize)) -> String {
     let mut hasher = Sha256::new();
-    hasher.update(key_ctl(ctl, key_skip));
+    hasher.update(&key_ctl(ctl, key_skip));
     hasher.update(code);
-    let digest = hasher.finalize();
+    let digest = hasher.finish();
     hex::encode(&digest[..8])
 }
 
@@ -188,11 +188,11 @@ pub fn shader_sig(ctl: &[u8], code: &[u8], key_skip: (usize, usize)) -> [u8; 32]
     }
 
     let mut hasher = Sha256::new();
-    hasher.update((code.len() as u64).to_le_bytes());
-    hasher.update((c.len() as u64).to_le_bytes());
+    hasher.update(&(code.len() as u64).to_le_bytes());
+    hasher.update(&(c.len() as u64).to_le_bytes());
     hasher.update(code);
     hasher.update(&c);
-    hasher.finalize().into()
+    hasher.finish()
 }
 
 /// Reads graphics stage from SPH word 0 at `+0x30` (`sph_stage` in `shader_split.py`).
@@ -331,4 +331,36 @@ pub fn ps_inputs(code: &[u8]) -> u32 {
         }
     }
     mask
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use sha2::{Digest, Sha256 as RefSha256};
+
+    #[test]
+    fn skey_and_shader_sig_match_sha2() {
+        let mut ctl = vec![0x11u8; 0x780];
+        ctl[..4].copy_from_slice(&CTL_MAGIC);
+        ctl[0x20..0x24].copy_from_slice(&(0x768u32).to_le_bytes());
+        let code = vec![0x22u8; 0x100];
+        let skip = (0x10, 0x08);
+
+        let mut ref_key = RefSha256::new();
+        ref_key.update(key_ctl(&ctl, skip));
+        ref_key.update(&code);
+        let want_key = hex::encode(&ref_key.finalize()[..8]);
+        assert_eq!(skey(&ctl, &code, skip), want_key);
+
+        let mut c = vec![b'C'];
+        c.extend_from_slice(&ctl[..skip.0]);
+        c.extend_from_slice(&ctl[skip.0 + skip.1..0x768]);
+        let mut ref_sig = RefSha256::new();
+        ref_sig.update((code.len() as u64).to_le_bytes());
+        ref_sig.update((c.len() as u64).to_le_bytes());
+        ref_sig.update(&code);
+        ref_sig.update(&c);
+        let want_sig: [u8; 32] = ref_sig.finalize().into();
+        assert_eq!(shader_sig(&ctl, &code, skip), want_sig);
+    }
 }

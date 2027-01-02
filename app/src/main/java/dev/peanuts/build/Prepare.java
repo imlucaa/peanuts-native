@@ -317,7 +317,7 @@ final class Prepare {
             int si = Math.max(0, java.util.Arrays.asList(STEPS).indexOf(step));
             JSONObject st = o.optJSONObject("steps") != null ? o.optJSONObject("steps").optJSONObject(STEPS[si]) : null;
             long done = st == null ? 0 : st.optLong("done"), total = st == null ? 0 : st.optLong("total");
-            String stage = st == null ? "" : st.optString("stage");
+            String stage = st == null ? "" : st.optString("stage"), note = st == null ? "" : st.optString("note");
             if (state.equals("done")) {
                 log("prepare: the job is done");
                 p.on(percent.prepared(SystemClock.elapsedRealtime()), "Build finished");
@@ -384,7 +384,7 @@ final class Prepare {
                     log("prepare: the job paused at " + step + " (" + reason + ")");
                     throw new BuildListener.Failure(pausedText(reason) + " Tap Resume on the game's card to go on.", BuildListener.CANCELLED);
                 }
-                p.on(pct, pausedLine(reason, o) + " " + stepText(si, done, total, stage));   // a heat pause's words by how often it paused (#803)
+                p.on(pct, pausedLine(reason, o) + " " + stepText(si, done, total, stage, note));   // a heat pause's words by how often it paused (#803)
                 // a heat or battery pause is not a stall while the packer holds the job; one whose packer went, or runs nothing, ends as a packer that ended
                 // (BuildWatch.Watch.paused): the card says to start again instead of "goes on when it has cooled down" for good
                 if (packerHolds()) lastChange = SystemClock.elapsedRealtime();
@@ -392,7 +392,7 @@ final class Prepare {
                 watch(w, file, step, stage, startedAt, false);
                 continue;
             }
-            p.on(pct, stepText(si, done, total, stage));
+            p.on(pct, stepText(si, done, total, stage, note));
             watch(w, file, step, stage, startedAt, false);
         }
         throw new BuildListener.Failure("Build cancelled. What it made so far is kept. Tap Resume on the game's card to go on.", BuildListener.CANCELLED);
@@ -590,7 +590,7 @@ final class Prepare {
             int si = Math.max(0, java.util.Arrays.asList(STEPS).indexOf(step));
             JSONObject st = o.optJSONObject("steps") != null ? o.optJSONObject("steps").optJSONObject(STEPS[si]) : null;
             long done = st == null ? 0 : st.optLong("done"), total = st == null ? 0 : st.optLong("total");
-            String stage = st == null ? "" : st.optString("stage");
+            String stage = st == null ? "" : st.optString("stage"), note = st == null ? "" : st.optString("note");
             if (state.equals("done")) {
                 p.on(percent.prepared(SystemClock.elapsedRealtime()), "Build with mods finished");
                 return (File) Upstream.call(job.getClass(), job, "pack", new Class<?>[0]);
@@ -605,13 +605,13 @@ final class Prepare {
             BuildPipeline.heatPaused(goOn(state, reason, o) ? logId : null);   // the card's Go on anyway (#803)
             if (state.equals("paused")) {
                 if (stops(reason)) throw new BuildListener.Failure(pausedText(reason) + " " + MODS_AGAIN, BuildListener.CANCELLED);
-                p.on(pct, pausedLine(reason, o) + " " + stepText(si, done, total, stage));   // #803
+                p.on(pct, pausedLine(reason, o) + " " + stepText(si, done, total, stage, note));   // #803
                 if (packerHolds()) lastChange = SystemClock.elapsedRealtime();
                 w.paused(SystemClock.uptimeMillis(), packerHolds());   // as a build's: a pause with no packer holding it ends the build
                 watch(w, file, step, stage, startedAt, true);
                 continue;
             }
-            p.on(pct, stepText(si, done, total, stage));
+            p.on(pct, stepText(si, done, total, stage, note));
             watch(w, file, step, stage, startedAt, true);
         }
         p.on(percent.hold(SystemClock.elapsedRealtime()), "Stopping the build");
@@ -668,14 +668,14 @@ final class Prepare {
         return st;
     }
 
-    private static String stepText(int si, long done, long total, String stage) {
+    private static String stepText(int si, long done, long total, String stage, String note) {
         if (si == 3) {
             if (stage.equals("library") || stage.equals("done")) return "Saving the shaders";
             if (stage.equals("check")) return "Checking the saved shaders";
         }
         if (stage.equals("code") && total > 0) return String.format(Locale.getDefault(), "%s (%d %%)", STEP_TEXT[si], Math.min(100, done * 100 / total));
         if (total > 0) return String.format(Locale.getDefault(), "%s: %,d of %,d%s", STEP_TEXT[si], done, total, si == 2 ? " files" : "");
-        return STEP_TEXT[si];
+        return note == null || note.isEmpty() ? STEP_TEXT[si] : STEP_TEXT[si] + ": " + note;
     }
 
     /**

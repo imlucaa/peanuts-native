@@ -1259,7 +1259,23 @@ pub fn split_shaders_to_dir(
     out_dir: &Path,
     mode_str: &str,
 ) -> Result<String, PnkError> {
-    split_shaders_to_dir_with(input_path, out_dir, mode_str, SplitConfig::default())
+    split_shaders_to_dir_with(input_path, out_dir, mode_str, SplitConfig::default(), None)
+}
+
+/// As [`split_shaders_to_dir`], reporting phase transitions via `progress(phase, done, total)`.
+pub fn split_shaders_to_dir_with_progress(
+    input_path: &Path,
+    out_dir: &Path,
+    mode_str: &str,
+    progress: &mut dyn FnMut(&str, usize, usize),
+) -> Result<String, PnkError> {
+    split_shaders_to_dir_with(
+        input_path,
+        out_dir,
+        mode_str,
+        SplitConfig::default(),
+        Some(progress),
+    )
 }
 
 /// As [`split_shaders_to_dir`], with the game profile's split settings (`shader_groups`, `shader_note`, `shader_key_skip` of its
@@ -1270,6 +1286,17 @@ pub fn split_shaders_to_dir_with_profile(
     mode_str: &str,
     game_tsv: Option<&Path>,
 ) -> Result<String, PnkError> {
+    split_shaders_to_dir_with_profile_and_progress(input_path, out_dir, mode_str, game_tsv, None)
+}
+
+/// As [`split_shaders_to_dir_with_profile`], optionally reporting phase transitions via `progress(phase, done, total)`.
+pub fn split_shaders_to_dir_with_profile_and_progress(
+    input_path: &Path,
+    out_dir: &Path,
+    mode_str: &str,
+    game_tsv: Option<&Path>,
+    progress: Option<&mut dyn FnMut(&str, usize, usize)>,
+) -> Result<String, PnkError> {
     let config = match game_tsv {
         Some(p) => {
             let text = fs::read_to_string(p)
@@ -1279,7 +1306,7 @@ pub fn split_shaders_to_dir_with_profile(
         }
         None => SplitConfig::default(),
     };
-    split_shaders_to_dir_with(input_path, out_dir, mode_str, config)
+    split_shaders_to_dir_with(input_path, out_dir, mode_str, config, progress)
 }
 
 fn split_shaders_to_dir_with(
@@ -1287,6 +1314,7 @@ fn split_shaders_to_dir_with(
     out_dir: &Path,
     mode_str: &str,
     config: SplitConfig,
+    mut progress: Option<&mut dyn FnMut(&str, usize, usize)>,
 ) -> Result<String, PnkError> {
     let t0 = Instant::now();
     let meta = fs::metadata(input_path).map_err(|e| {
@@ -1297,6 +1325,9 @@ fn split_shaders_to_dir_with(
     })?;
     let mut collector = ShaderCollector::new(config);
     let mode_trimmed = mode_str.trim();
+    if let Some(cb) = progress.as_mut() {
+        (**cb)("scanning", 0, 0);
+    }
 
     let resolved_mode: String = if mode_trimmed == "nspdirect"
         || ((mode_trimmed.is_empty() || mode_trimmed == "auto")
@@ -1564,6 +1595,9 @@ fn split_shaders_to_dir_with(
 
     let shader_count = collector.seen_count();
     let unique_count = collector.unique_count();
+    if let Some(cb) = progress.as_mut() {
+        (**cb)("deduplicating", unique_count, shader_count);
+    }
     let split_out = collector
         .finalize()
         .map_err(|e| PnkError::new("split", e.to_string()))?;
@@ -1576,6 +1610,9 @@ fn split_shaders_to_dir_with(
     let pairs_path = out_dir.join("shader_pairs.tsv");
     let pso_pairs_path = out_dir.join("pso_pairs.tsv");
 
+    if let Some(cb) = progress.as_mut() {
+        (**cb)("writing", split_out.rows.len(), split_out.rows.len());
+    }
     write_outputs(
         &split_out,
         &pkg_dir,
@@ -1585,6 +1622,9 @@ fn split_shaders_to_dir_with(
         Some(&pso_pairs_path),
     )
     .map_err(|e| PnkError::new("split_io", e.to_string()))?;
+    if let Some(cb) = progress.as_mut() {
+        (**cb)("done", split_out.rows.len(), split_out.rows.len());
+    }
 
     // Include buffer destruction in the reported split time.
     drop(split_out);
@@ -2627,5 +2667,24 @@ mod tests {
         ] {
             assert!(!FEATURES.contains(&feat), "unexpected {feat}");
         }
+    }
+
+    #[test]
+    fn split_shaders_reports_progress_phases() {
+        let dir = std::env::temp_dir().join(format!(
+            "peanuts_split_progress_{}",
+            std::process::id()
+        ));
+        let in_dir = dir.join("in");
+        let out_dir = dir.join("out");
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&in_dir).unwrap();
+        let mut phases: Vec<String> = Vec::new();
+        let res = split_shaders_to_dir_with_progress(&in_dir, &out_dir, "directory", &mut |phase, _, _| {
+            phases.push(phase.to_string());
+        });
+        let _ = fs::remove_dir_all(&dir);
+        assert!(res.is_ok(), "unexpected error: {res:?}");
+        assert_eq!(phases, vec!["scanning", "deduplicating", "writing", "done"]);
     }
 }

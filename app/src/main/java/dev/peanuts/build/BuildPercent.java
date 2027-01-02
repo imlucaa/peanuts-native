@@ -122,7 +122,8 @@ final class BuildPercent {
             double c = Math.min(1, p * 3);   // its own pace trusted fully from a third of the part on
             own = Math.max(c * (e / p) + (1 - c) * planned - e, floor);
         } else {
-            own = Math.max(planned - e, floor);
+            // With no progress count yet, do not collapse remaining time to a tiny floor when a step runs past plan.
+            own = Math.max(planned - e, 0.25 * Math.max(planned, e));
         }
         if (i == cur || i < IDENTIFY || i >= SHADERS) return own;
         double others = 0;

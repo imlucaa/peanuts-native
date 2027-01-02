@@ -699,11 +699,12 @@ public final class Job {
             String base = what.isEmpty() ? STEP_TEXT[i] + ", which takes a few minutes" : PrepareText.withNote(STEP_TEXT[i], what, "");   // build text in the player's words (0.1.8)
             return part.equals("code") && t > 0 ? (what.isEmpty() ? STEP_TEXT[i] : base) + ", " + Math.min(100, d * 100 / t) + " %" : base;
         }
-        if (!note.isEmpty()) return PrepareText.withNote(STEP_TEXT[i], note, "");
         long d = stepDone(i), t = stepTotal(i);
         String part = step(STEPS[i]).optString("stage");   // shader_split.py's "progress: <done>/<total> <n>%" inside a large file
-        String what = step(STEPS[i]).optString("note");   // the phase the count is of: "Finding the shaders: reading 1,442 files · 203 of 1,442 files"
-        if (!what.isEmpty()) return PrepareText.withNote(STEP_TEXT[i], what, PrepareText.countText(STEPS[i].equals("split"), d, t, part));
+        String count = PrepareText.countText(STEPS[i].equals("split"), d, t, part);
+        if (!note.isEmpty()) return PrepareText.withNote(STEP_TEXT[i], note, count);
+        String what = step(STEPS[i]).optString("note");   // the phase the count is of: "Finding the shaders: reading 1,442 files, 203 of 1,442 files"
+        if (!what.isEmpty()) return PrepareText.withNote(STEP_TEXT[i], what, count);
         return PrepareText.stepCountText(STEP_TEXT[i], STEPS[i].equals("split"), d, t, part);   // the split counts files: "Finding the shaders: 1,203 of 1,890 files"
     }
 

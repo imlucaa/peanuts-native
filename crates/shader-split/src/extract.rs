@@ -48,7 +48,7 @@ use archives::unityfs::{
 use archives::yaz0::{decompress_slice_with_limit, YAZ0_MAGIC};
 use archives::zstd_dec::{decompress_slice_with_limit as zstd_decompress_with_limit, ZSTD_MAGIC};
 use miniz_oxide::inflate::decompress_to_vec_zlib_with_limit;
-use sha2::{Digest, Sha256};
+use archives::sha256_raw::sha256;
 
 use crate::dedup::{pixel_input_cover, ShaderCollector};
 use crate::error::SplitError;
@@ -830,7 +830,7 @@ pub fn extract_spirv_modules(d: &[u8], label: &str) -> Result<Vec<ExtractedSpirv
         }
         if valid && cursor > off + 20 {
             let slice = &d[off..cursor];
-            let digest = Sha256::digest(slice);
+            let digest = sha256(slice);
             out.push(ExtractedSpirv {
                 source: format!("{label}#SPIRV@{off:#x}"),
                 stage,

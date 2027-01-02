@@ -53,6 +53,10 @@ public final class PrepareTextJvmTest {
         check(PrepareText.quietText(59).isEmpty(), "under a minute: nothing");
         check(PrepareText.quietText(180).equals(", still working (no news for 3 min)"), "quiet for 3 min: " + PrepareText.quietText(180));
         check(PrepareText.quietText(3900).equals(String.format(", still working (no news for %d h %02d min)", 1, 5)), "quiet for over an hour: " + PrepareText.quietText(3900));
+        check(PrepareText.elapsedNote("scanning game archives", -1).equals("scanning game archives"), "negative elapsed: label alone");
+        check(PrepareText.elapsedNote("scanning game archives", 0).equals("scanning game archives (0 s)"), "0 s elapsed: " + PrepareText.elapsedNote("scanning game archives", 0));
+        check(PrepareText.elapsedNote("scanning game archives", 45).equals("scanning game archives (45 s)"), "45 s elapsed: " + PrepareText.elapsedNote("scanning game archives", 45));
+        check(PrepareText.elapsedNote("scanning game archives", 125).equals("scanning game archives (2 min 5 s)"), "125 s elapsed: " + PrepareText.elapsedNote("scanning game archives", 125));
         check(PrepareText.missingShaders("[RED] 3 of the 8157 shaders to build are not in the package /x/pkg: it is not a split") == null, "the stop is not a count");
         String mt = PrepareText.missingShadersText(120, 8161, "update 655360");
         plain(mt, "missing shaders");

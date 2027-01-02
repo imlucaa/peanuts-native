@@ -330,6 +330,14 @@ public final class PrepareText {   // Home and Prepare use the same failure summ
                 : String.format(Locale.getDefault(), ", still working (no news for %d h %02d min)", m / 60, m % 60);
     }
 
+    /** A phase note with live elapsed time so a step without a file count does not look frozen (PackService's Rust split heartbeat). */
+    static String elapsedNote(String what, long seconds) {
+        if (seconds < 0) return what == null ? "" : what;
+        long m = seconds / 60, s = seconds % 60;
+        String t = m > 0 ? m + " min " + s + " s" : s + " s";
+        return (what == null || what.isEmpty()) ? t : what + " (" + t + ")";
+    }
+
     /**
      * The shaders step while a delta update writes out the shaders it keeps from the older library (vk_android_build.py's "keep" stage, before it translates the
      * others): "Keeping the shaders already translated: 12,000 of 42,800"

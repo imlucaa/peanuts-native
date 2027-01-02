@@ -1626,19 +1626,58 @@ public final class PackService extends Service {
             envSnapshot = new LinkedHashMap<>(PackEngine.ENV);
         }
         File profileMap = new File(PackNative.repo(), "games/" + j.titleId() + "/shader_map.tsv");
-        RustPackCutover.Outcome outcome = RustPackCutover.trySplit(
-                new RustPackBridge(),
-                splitIn,
-                split,
-                splitMode,
-                envSnapshot,
-                hasExtraAddons,
-                engine.simulated(),
-                j.tryAnyway(),
-                profileMap,
-                line -> stepLog(j, line));
+        // nativeSplitShaders has no progress callback yet; emit live elapsed heartbeats so the card never looks frozen.
+        final Object beatLock = new Object();
+        final boolean[] beatDone = {false};
+        final long beatStart = SystemClock.elapsedRealtime();
+        j.stepNote("split", "scanning game archives");
+        save(j, false);
+        Thread beat = new Thread(() -> {
+            while (true) {
+                synchronized (beatLock) {
+                    if (beatDone[0]) return;
+                    try {
+                        beatLock.wait(2000L);
+                    } catch (InterruptedException e) {
+                        return;
+                    }
+                    if (beatDone[0]) return;
+                }
+                long elapsedSec = Math.max(0L, (SystemClock.elapsedRealtime() - beatStart) / 1000L);
+                j.stepNote("split", PrepareText.elapsedNote("scanning game archives", elapsedSec));
+                save(j, false);
+            }
+        }, "rust-split-heartbeat");
+        beat.setDaemon(true);
+        beat.start();
+        final RustPackCutover.Outcome outcome;
+        try {
+            outcome = RustPackCutover.trySplit(
+                    new RustPackBridge(),
+                    splitIn,
+                    split,
+                    splitMode,
+                    envSnapshot,
+                    hasExtraAddons,
+                    engine.simulated(),
+                    j.tryAnyway(),
+                    profileMap,
+                    line -> stepLog(j, line));
+        } finally {
+            synchronized (beatLock) {
+                beatDone[0] = true;
+                beatLock.notifyAll();
+            }
+            try {
+                beat.join(1000L);
+            } catch (InterruptedException e) {
+                Thread.currentThread().interrupt();
+            }
+        }
         if (outcome.usedRust) {
             if (!j.tryAnyway() && !engine.simulated() && !splitOutputMatchesProfile(j, split)) {
+                j.stepNote("split", "");
+                save(j, false);
                 stepLog(j, "[rust-pack] fallback: split output does not match profile shader_map.tsv; running CPython shader_split.py");
                 Outputs.begin(split);
                 return engine.run(tool, argv, log.getPath());
@@ -1648,6 +1687,8 @@ public final class PackService extends Service {
                     + ", mode=" + outcome.result.mode + ")");
             return 0;
         }
+        j.stepNote("split", "");
+        save(j, false);
         Outputs.begin(split);
         stepLog(j, "split: falling back to CPython shader_split.py (" + outcome.reason + ")");
         return engine.run(tool, argv, log.getPath());
