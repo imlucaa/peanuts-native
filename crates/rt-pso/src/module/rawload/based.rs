@@ -29,8 +29,6 @@ use super::*;
 use std::collections::BTreeMap;
 
 mod block;
-#[cfg(test)]
-pub(in crate::module) use block::tests::compute_shader as compute_raw_load_shader;
 pub(crate) use block::{Blocks, block_raw_loads};
 
 const OP_U_MUL_EXTENDED: u32 = 151;
