@@ -211,12 +211,15 @@ run: $(B)/t_mod $(B)/libpn_mod_ctgp.so $(B)/libpn_mod_dbfz.so
 rt-mod-cargo:
 	$(CARGO) build --release --locked --quiet --manifest-path $(RT_CRATES)/Cargo.toml --target-dir $(RT_TARGET)/mods -p rt-host --features rt-horizon/mod-host
 $(B)/t_mod: t_mod.c ../hle_mod.c ../dm_mod.h rt-mod-cargo | $(B)
-	$(CLANG) -O1 -g -Wall -Wextra -Wno-unused-function -D_GNU_SOURCE -I.. -o $@ t_mod.c ../hle_mod.c -DPN_HAS_RT_CONFIG=1 $(RT_TARGET)/mods/release/librt_host.a -lpthread -ldl -lm
-# dyld keeps images with native thread-local storage mapped after dlclose. Use
-# emulated TLS in this test library so RTLD_NOLOAD can observe its release.
-$(B)/libpn_mod_ctgp.so: CLANG += $(if $(filter Darwin,$(shell uname -s)),-femulated-tls)
-$(B)/libpn_mod_ctgp.so: $(wildcard ../../mods/ctgp/*.c ../../mods/ctgp/*.h) ../dm_mod.h ../dm_input.h | $(B)
-	$(CLANG) -O1 -g -Wall -Wextra -Wno-unused-function -D_GNU_SOURCE -shared -fPIC -fvisibility=hidden -I.. -o $@ $(wildcard ../../mods/ctgp/*.c)
+	$(CLANG) -O1 -g -Wall -Wextra -Wno-unused-function -D_GNU_SOURCE -I.. -DLIB_STAYS=$(if $(filter Darwin,$(shell uname -s)),1,0) -o $@ t_mod.c ../hle_mod.c -DPN_HAS_RT_CONFIG=1 $(RT_TARGET)/mods/release/librt_host.a -lpthread -ldl -lm
+# dyld keeps an image with thread-local storage, which Rust's std has, mapped after dlclose: LIB_STAYS above.
+# The Rust half (the crate mod-ctgp) is built as app/host/CMakeLists.txt builds it, for this machine
+MOD_CTGP_RS = $(RT_TARGET)/mods/release/libmod_ctgp.a
+$(MOD_CTGP_RS): $(shell find ../../mods/ctgp/src -name '*.rs') ../../mods/ctgp/Cargo.toml ../../mods/ctgp/Cargo.lock
+	cd $(RT_CRATES) && $(CARGO) build --release --locked --quiet --manifest-path ../engine/mods/ctgp/Cargo.toml --target-dir $(RT_TARGET)/mods
+$(B)/libpn_mod_ctgp.so: LOCAL = $(if $(filter Darwin,$(shell uname -s)),,-Wl,--exclude-libs,ALL)   # exports what its C does, no more
+$(B)/libpn_mod_ctgp.so: $(wildcard ../../mods/ctgp/*.c ../../mods/ctgp/*.h) $(MOD_CTGP_RS) ../dm_mod.h ../dm_input.h | $(B)
+	$(CLANG) -O1 -g -Wall -Wextra -Wno-unused-function -D_GNU_SOURCE -shared -fPIC -fvisibility=hidden -I.. -o $@ $(wildcard ../../mods/ctgp/*.c) $(MOD_CTGP_RS) $(LOCAL) -lpthread -ldl -lm
 $(B)/libpn_mod_dbfz.so: $(wildcard ../../mods/dbfz/*.c ../../mods/dbfz/*.h) ../dm_mod.h | $(B)
 	$(CLANG) -O1 -g -Wall -Wextra -Wno-unused-function -D_GNU_SOURCE -shared -fPIC -fvisibility=hidden -I.. -o $@ $(wildcard ../../mods/dbfz/*.c) -lm
 # the Unreal 4.27 page alignment (#236)

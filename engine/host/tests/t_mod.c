@@ -77,7 +77,7 @@ int main(void) {
     dm_mod_load(libs, live); assert(!is_open(lib) && !is_open(dbfz) && !vka_vertex_hook); host_answers(dir);
     // a gate nothing serves that the library does not list: still nothing opened
     present[OBS_UE_REGION] = 1;
-    dm_mod_load(libs, live); assert(!is_open(lib) && !is_open(dbfz) && !attached[35] && !attached[36] && !attached[37]); host_answers(dir);
+    dm_mod_load(libs, live); assert((LIB_STAYS || !is_open(lib)) && !is_open(dbfz) && !attached[35] && !attached[36] && !attached[37]); host_answers(dir);
     present[OBS_UE_REGION] = 0;
     // the library's two gates (35 and 36, release/obs-gates.tsv), the first already served by a part of the host: that one stays the host's
     present[35] = present[36] = 1; attached[35] = builtin;

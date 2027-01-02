@@ -127,9 +127,9 @@ set_source_files_properties(${ROOT}/third_party/mbedtls/library/version.c PROPER
   "-O2;-w;-DPN_MBED_CHECK;-include;mbedtls/ssl.h;-include;mbedtls/entropy.h;-include;mbedtls/ctr_drbg.h;-include;mbedtls/net_sockets.h;-include;${ROOT}/engine/include/pn_multiplayer.h")
 list(APPEND HOST_C ${PN_MBEDTLS_C})
 add_subdirectory(${ROOT}/engine/peanuts/rt ${CMAKE_CURRENT_BINARY_DIR}/peanuts_rt)   # the companion runtime (C++), linked into every host below
-# Mod libraries: each folder engine/mods/<name> is libpn_mod_<name>.so of its own (its .c files; its tests/ stay out), beside the host in the APK. The host links
+# Mod libraries: each folder engine/mods/<name> is libpn_mod_<name>.so of its own (its .c files and its Rust crate; its tests/ stay out), beside the host in the APK. The host links
 # none of them: it opens one only for an observation gate that the loaded modules name and nothing serves (crates/rt-horizon/src/mods.rs, dm_mod.h), from the names given
-# here (DM_MOD_LIBS). A library reaches the host only through dm_mod.h's table, so it links against libc and libm alone
+# here (DM_MOD_LIBS). A library reaches the host only through dm_mod.h's table, so it links against libc, libm and what Rust's std needs of the system alone
 file(GLOB NX_MOD_DIRS LIST_DIRECTORIES true CONFIGURE_DEPENDS ${ROOT}/engine/mods/*)
 set(NX_MOD_LIBS)
 foreach(d ${NX_MOD_DIRS})
@@ -142,6 +142,20 @@ foreach(d ${NX_MOD_DIRS})
     target_compile_options(pn_mod_${m} PRIVATE -O1 -g -Wall -Wno-unused-function -fvisibility=hidden)
     target_link_options(pn_mod_${m} PRIVATE -Wl,--no-undefined)
     target_link_libraries(pn_mod_${m} PRIVATE m)
+    if(EXISTS ${d}/Cargo.toml)   # the crate mod-<name>: no dependencies, built here as the C is; run in crates/ for its rust-toolchain.toml
+      find_program(PN_CARGO cargo HINTS $ENV{HOME}/.cargo/bin $ENV{USERPROFILE}/.cargo/bin REQUIRED)
+      set(mod_rs_dir ${CMAKE_CURRENT_BINARY_DIR}/mods)
+      set(mod_rs ${mod_rs_dir}/aarch64-linux-android/release/libmod_${m}.a)
+      file(GLOB_RECURSE MOD_RS CONFIGURE_DEPENDS ${d}/src/*.rs)
+      list(FILTER MOD_RS EXCLUDE REGEX "/tests\\.rs$")   # not in the library: a change there would never make it newer
+      add_custom_command(OUTPUT ${mod_rs}
+        COMMAND ${PN_CARGO} build --release --locked --target aarch64-linux-android --manifest-path ${d}/Cargo.toml --target-dir ${mod_rs_dir}
+        WORKING_DIRECTORY ${ROOT}/crates
+        DEPENDS ${d}/Cargo.toml ${d}/Cargo.lock ${MOD_RS} VERBATIM)
+      target_sources(pn_mod_${m} PRIVATE ${mod_rs})
+      target_link_libraries(pn_mod_${m} PRIVATE ${mod_rs})
+      target_link_options(pn_mod_${m} PRIVATE -Wl,--exclude-libs,ALL -Wl,--gc-sections)   # exports what its C does, no more
+    endif()
     list(APPEND NX_MOD_LIBS libpn_mod_${m}.so)
   endif()
 endforeach()
