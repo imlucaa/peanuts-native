@@ -418,3 +418,119 @@ impl Table {
         inside.max_by_key(|(_, m)| m.dir.len()).map(|(i, _)| i)
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn at(name: &str, dir: &str) -> Mount {
+        Mount {
+            name: name.into(),
+            dir: dir.into(),
+            refs: 1,
+            ..Mount::default()
+        }
+    }
+
+    fn save(name: &str, commit: &str, txn: usize) -> Mount {
+        Mount {
+            commit: commit.into(),
+            refs: 0,
+            save: true,
+            held: true,
+            txn: Some(txn),
+            ..at(name, &format!("{commit}.work"))
+        }
+    }
+
+    const FOLDER: How = How {
+        read_only: false,
+        ..How::READ_ONLY
+    };
+    const SAVE: How = How {
+        save: true,
+        ..FOLDER
+    };
+
+    #[test]
+    fn a_path_is_on_the_mount_of_its_whole_name() {
+        let rom = at("rom", "/r");
+        assert!(matches(&rom, b"rom:/a") && matches(&rom, b"rom:"));
+        for other in [&b"rom"[..], b"rom2:/a", b"ro:/a", b":/a", b""] {
+            assert!(!matches(&rom, other), "{}", show(other));
+        }
+        assert!(!matches(&Mount::default(), b":/a"), "a freed entry");
+    }
+
+    #[test]
+    fn an_unmounted_entry_is_taken_again() {
+        let mut mounts = vec![at("rom", "/r"), at("a", "/a"), at("b", "/b")];
+        assert_eq!(free_entry(&mounts), 3);
+        mounts[1].name.clear();
+        assert_eq!(free_entry(&mounts), 1);
+    }
+
+    #[test]
+    fn an_entry_whose_transaction_a_second_name_shares_is_not_taken_again() {
+        let mut mounts = vec![save("save", "/s", 0), save("device", "/s", 0)];
+        mounts[0].name.clear();
+        assert_eq!(free_entry(&mounts), 2);
+        mounts[1].name.clear();
+        assert_eq!(free_entry(&mounts), 0);
+    }
+
+    #[test]
+    fn the_same_folder_counts_its_mounts_and_another_is_refused() {
+        let mut m = at("aoc", "/a");
+        assert_eq!(mount_again(&mut m, b"/a", FOLDER), OK);
+        assert_eq!(m.refs, 2);
+        assert_eq!(mount_again(&mut m, b"/b", FOLDER), MOUNT_NAME_EXISTS);
+        assert_eq!(mount_again(&mut m, b"/a", SAVE), MOUNT_NAME_EXISTS);
+        let scratch = How {
+            scratch: true,
+            ..FOLDER
+        };
+        assert_eq!(mount_again(&mut m, b"/a", scratch), MOUNT_NAME_EXISTS);
+        assert_eq!((m.refs, &m.dir[..]), (2, &b"/a"[..]));
+    }
+
+    #[test]
+    fn a_save_is_mounted_once_until_its_unmount() {
+        let mut m = save("save", "/s", 0);
+        assert_eq!(mount_again(&mut m, b"/s", SAVE), MOUNT_NAME_EXISTS);
+        m.held = false;
+        assert_eq!(mount_again(&mut m, b"/s", SAVE), OK);
+        assert!(m.held);
+        m.held = false;
+        assert_eq!(mount_again(&mut m, b"/other", SAVE), OK);
+        assert_eq!(m.commit, b"/s", "the name keeps the save it has");
+    }
+
+    #[test]
+    fn only_the_folder_of_a_mount_that_is_there_is_a_root() {
+        let mut mounts = vec![at("a", "/a")];
+        assert!(is_root(&mounts, b"/a"));
+        assert!(!is_root(&mounts, b"/a/b") && !is_root(&mounts, b"/"));
+        mounts[0].name.clear();
+        assert!(!is_root(&mounts, b"/a"));
+    }
+
+    #[test]
+    fn a_path_is_in_the_deepest_transaction_around_it() {
+        let table = Table {
+            mounts: vec![
+                save("save", "/s", 0),
+                save("inner", "/s.work/in", 1),
+                save("second", "/s", 0),
+                at("rom", "/r"),
+            ],
+            ..Table::default()
+        };
+        assert_eq!(table.transaction_of(b"/s.work"), Some(0));
+        assert_eq!(table.transaction_of(b"/s.work/f"), Some(0));
+        assert_eq!(table.transaction_of(b"/s.work/in.work/f"), Some(1));
+        for outside in [&b"/s.work2/f"[..], b"/s/f", b"/r/f", b""] {
+            assert_eq!(table.transaction_of(outside), None, "{}", show(outside));
+        }
+    }
+}
