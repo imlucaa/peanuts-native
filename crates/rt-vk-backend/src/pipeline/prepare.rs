@@ -596,9 +596,12 @@ fn prepare(host: &'static Host, programs: &'static Programs) {
     }
     let set = cfg.map_or(6, |c| c.pso_prep_threads);
     let explicit = programs.c.threads_set;
+    #[cfg(target_os = "android")]
     let host_max = std::thread::available_parallelism()
         .map_or(THREADS, |n| n.get().saturating_sub(2).max(2))
         .min(THREADS) as i32;
+    #[cfg(not(target_os = "android"))]
+    let host_max = THREADS as i32;
     let most = pn_prep_threads(set, explicit, host.available_mb() as u32, host_max);
     let t1_target = if startup::ready_to_play() {
         0

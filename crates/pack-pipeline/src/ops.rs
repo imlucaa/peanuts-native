@@ -2674,18 +2674,21 @@ mod tests {
 
     #[test]
     fn split_shaders_reports_progress_phases() {
-        let dir = std::env::temp_dir().join(format!(
-            "peanuts_split_progress_{}",
-            std::process::id()
-        ));
+        let dir =
+            std::env::temp_dir().join(format!("peanuts_split_progress_{}", std::process::id()));
         let in_dir = dir.join("in");
         let out_dir = dir.join("out");
         let _ = fs::remove_dir_all(&dir);
         fs::create_dir_all(&in_dir).unwrap();
         let mut phases: Vec<String> = Vec::new();
-        let res = split_shaders_to_dir_with_progress(&in_dir, &out_dir, "directory", &mut |phase, _, _| {
-            phases.push(phase.to_string());
-        });
+        let res = split_shaders_to_dir_with_progress(
+            &in_dir,
+            &out_dir,
+            "directory",
+            &mut |phase, _, _| {
+                phases.push(phase.to_string());
+            },
+        );
         let _ = fs::remove_dir_all(&dir);
         assert!(res.is_ok(), "unexpected error: {res:?}");
         assert_eq!(phases, vec!["scanning", "deduplicating", "writing", "done"]);

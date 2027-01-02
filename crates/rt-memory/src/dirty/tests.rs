@@ -1103,8 +1103,16 @@ fn protect_bridges_small_protected_islands_trims_edges_and_respects_cap() {
     let stamp = m.protect(0, 10);
     let (calls, last_at, last_len) = RO_CALLS.get();
     assert_eq!(calls, 1, "expected zebra holes to coalesce into 1 mprotect");
-    assert_eq!(last_at, m.page(2).addr(), "leading PROTECTED pages must be trimmed");
-    assert_eq!(last_len, 6 * page(), "trailing PROTECTED pages must be trimmed");
+    assert_eq!(
+        last_at,
+        m.page(2).addr(),
+        "leading PROTECTED pages must be trimmed"
+    );
+    assert_eq!(
+        last_len,
+        6 * page(),
+        "trailing PROTECTED pages must be trimmed"
+    );
     assert_eq!(m.states(), [PROTECTED; 10]);
     assert!(!m.since(0, 10, stamp));
     m.write(5);
@@ -1117,6 +1125,10 @@ fn protect_bridges_small_protected_islands_trims_edges_and_respects_cap() {
     pn_mem_dirty_before_write(big.page(19), page());
     RO_CALLS.set((0, 0, 0));
     big.protect(0, 20);
-    assert_eq!(RO_CALLS.get().0, 2, "large protected island must not be bridged");
+    assert_eq!(
+        RO_CALLS.get().0,
+        2,
+        "large protected island must not be bridged"
+    );
     assert_eq!(big.states(), [PROTECTED; 20]);
 }

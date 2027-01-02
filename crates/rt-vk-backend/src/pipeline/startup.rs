@@ -79,7 +79,12 @@ fn warmup_met(total_elapsed: Duration, total_delta: u32, total: u32) -> bool {
     total_delta >= ETA_MIN_ITEMS || u64::from(total_delta) * 50 >= u64::from(total)
 }
 
-fn blend_rate(total_elapsed: Duration, total_delta: u32, win_elapsed: Duration, win_delta: u32) -> f64 {
+fn blend_rate(
+    total_elapsed: Duration,
+    total_delta: u32,
+    win_elapsed: Duration,
+    win_delta: u32,
+) -> f64 {
     let total_s = total_elapsed.as_secs_f64();
     if total_s <= 0.0 || total_delta == 0 {
         return 0.0;
@@ -189,7 +194,11 @@ impl RateTracker {
         {
             return self.last_display_eta;
         }
-        let (oldest_t, oldest_done) = self.samples.front().copied().unwrap_or((start_t, start_done));
+        let (oldest_t, oldest_done) = self
+            .samples
+            .front()
+            .copied()
+            .unwrap_or((start_t, start_done));
         let win_elapsed = now.saturating_duration_since(oldest_t);
         let win_delta = done.saturating_sub(oldest_done);
         let rate = blend_rate(total_elapsed, total_delta, win_elapsed, win_delta);
@@ -679,7 +688,10 @@ mod tests {
     fn eta_warmup_quantize_and_steady_rate() {
         assert!(!warmup_met(Duration::from_secs(2), 50, 100), "under 3s");
         assert!(!warmup_met(Duration::from_secs(4), 0, 1000), "zero items");
-        assert!(!warmup_met(Duration::from_secs(4), 5, 1000), "under 8 and 2%");
+        assert!(
+            !warmup_met(Duration::from_secs(4), 5, 1000),
+            "under 8 and 2%"
+        );
         assert!(warmup_met(Duration::from_secs(4), 8, 1000), "8 items ok");
         assert!(warmup_met(Duration::from_secs(4), 2, 100), "2% ok");
 

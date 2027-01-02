@@ -4184,13 +4184,15 @@ mod tests {
 
         // Deferred path in compare mode without ub_in_pass returns Lowered to spare.
         let deferred = Some(Box::new((Lowered::default(), SkeletonConfig::default())));
-        st.open.insert(1, Current::Planned(make_pending(deferred, None)));
+        st.open
+            .insert(1, Current::Planned(make_pending(deferred, None)));
         st.done(1);
         assert_eq!(st.spare.len(), 1);
 
         // Replan path returns Lowered to spare even when no unplanned flush occurs.
         let replan = Some(Box::new((Lowered::default(), SkeletonConfig::default())));
-        st.open.insert(2, Current::Planned(make_pending(None, replan)));
+        st.open
+            .insert(2, Current::Planned(make_pending(None, replan)));
         st.done(2);
         assert_eq!(st.spare.len(), 2);
     }

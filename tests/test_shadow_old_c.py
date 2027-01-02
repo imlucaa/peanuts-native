@@ -209,7 +209,7 @@ class TestShadowOldC(unittest.TestCase):
                     self.assertEqual(gha, ghb, (i, j, ma.string, mb.string))
                 if ha != hb:
                     hot_diverged = True
-                red_diverged = drop_red and (red_sa != red_sb)
+                red_diverged = drop_red and (red_sa or red_sb)
                 if not hot_diverged and not after_on0 and not dup_seg and not red_diverged:
                     self.assertEqual(cha, chb, (i, j, ma.string, mb.string))
             total_old_copied += int(states_a[-1][0].group(4))

@@ -2440,7 +2440,7 @@ typedef struct PnPsoConfig {
      */
     uint32_t pso_prep_min_avail_mb;
     /**
-     * `DM_VK_PSO_PREP_THREADS`: preparing worker count (`1..=8`, default `4`).
+     * `DM_VK_PSO_PREP_THREADS`: preparing worker count (`1..=8`, default `6`).
      */
     int32_t pso_prep_threads;
     /**
