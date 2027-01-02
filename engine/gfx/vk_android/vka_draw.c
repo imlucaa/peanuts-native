@@ -2990,7 +2990,7 @@ static void draw_body(vka_dstate *d, const p_set_rt *rt, int has_rt, const p_sci
     }
     uint32_t ce_ = DRAW_LIVE_U32(cube_every, 1); if (ce_ > 1 && has_rt && rt->color[0] && pn_vkb_cube_face_rest(ce_, vka_frame(), rt->n, rt->depth != NULL, rt->color[0]->d.width, rt->color[0]->d.height, (uint64_t)(uintptr_t)rt->color[0]->mem, rt->has_cview[0] && rt->cview[0].set_layers ? rt->cview[0].min_layer : 0)) { g_skipped++; return; }
     if (sh[1] && (draw_skip_key_hit(sh[1]->key) || pn_compat_draw_skip(sh[1]->key))) { g_skipped++; return; }   // and the fix table's draw_skip rows (rt-gpu-hal compat.rs)
-    if (d->poly.cull == NVN_FACE_FRONT_AND_BACK && !d->rast_discard) { vka_rtlog_skip(rt, has_rt, d, "not drawn: both faces culled"); return; }
+    if (pn_vkb_draw_idle((const PnVkbState *)d, (const PnVkbPipelineShader *const *)sh, has_rt ? rt : NULL, !mesh && !memu_e)) { vka_rtlog_skip(rt, has_rt, d, pn_vkb_draw_idle_why((const PnVkbState *)d)); return; }
     int prim = dw ? dw->prim : di->prim, expand = 0;
     VkPrimitiveTopology topo = VK_PRIMITIVE_TOPOLOGY_TRIANGLE_LIST;   // (a mesh pipeline's: every translated mesh shader outputs triangles)
     if (memu_e) topo = memu_pts ? VK_PRIMITIVE_TOPOLOGY_POINT_LIST : VK_PRIMITIVE_TOPOLOGY_TRIANGLE_LIST;

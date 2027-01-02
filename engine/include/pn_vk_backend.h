@@ -3121,6 +3121,25 @@ typedef struct PnVkbCopyHost {
 } PnVkbCopyHost;
 
 /**
+ * The first part of the replay's `vka_shader` (`vka.h`), read in place.
+ */
+typedef struct PnVkbPipelineShader {
+    struct PnVkbShader shader;
+    /**
+     * Of [`pn_vkb_modules_new`](super::modules::pn_vkb_modules_new).
+     */
+    const void *modules;
+    /**
+     * The bindings its module's texel atomics were moved out of; changed atomically.
+     */
+    PN_ATOMIC(uint64_t) atomics;
+    /**
+     * Above 0: a geometry shader whose memory writes are made under a claim.
+     */
+    int32_t claims;
+} PnVkbPipelineShader;
+
+/**
  * Where the replay's table has the commands that are work.
  */
 typedef struct PnVkbWorkCommands {
@@ -7736,6 +7755,27 @@ uint32_t pn_vkb_buffer_texture(const void *c,
 uint32_t pn_vkb_texture_copy(const void *c,
                              bool scaled,
                              uint32_t scale);
+
+/**
+ * Whether a draw is not to be recorded: both faces are culled, or (`plain`: neither a mesh draw nor its compute form)
+ * it changes nothing and `DM_VK_DEAD_DRAWS` is on.
+ *
+ * # Safety
+ * `state` is the replay's draw state, `shaders` its `VKA_NSTAGE` shaders, null where a stage has none, and `targets` its
+ * `p_set_rt`, or null.
+ */
+bool pn_vkb_draw_idle(const struct PnVkbState *state,
+                      const struct PnVkbPipelineShader *const *shaders,
+                      const void *targets,
+                      bool plain);
+
+/**
+ * Why [`pn_vkb_draw_idle`] left this draw out, for `DM_VK_RT_LOG`.
+ *
+ * # Safety
+ * `state` is the replay's draw state.
+ */
+const char *pn_vkb_draw_idle_why(const struct PnVkbState *state);
 
 /**
  * Puts this file's commands into the replay's table, in the place of those it has; one the driver has not stays null. Once: later

@@ -2248,6 +2248,18 @@ pub fn pn_rt_config_pool_swap_late_live_env() -> bool {
     parse_default_on_bool(env_nonempty("DM_VK_POOL_SWAP_LATE_LIVE").as_deref())
 }
 
+/// Reads `DM_VK_DEAD_DRAWS` (default `0`): `1` leaves out draws that change nothing while no samples are counted, `2`
+/// draws them and only counts them.
+pub fn pn_rt_config_dead_draws_env() -> i32 {
+    parse_dead_draws(env_nonempty("DM_VK_DEAD_DRAWS").as_deref())
+}
+
+fn parse_dead_draws(raw: Option<&str>) -> i32 {
+    raw.and_then(parse_c_i32)
+        .filter(|v| (0..=2).contains(v))
+        .unwrap_or(0)
+}
+
 /// Reads `DM_VK_IMG_PARK` (default `0` = off, clamped to `0..=120` frames): retain retired
 /// `VkImage` handles and their memory briefly for exact-match reuse.
 pub fn pn_rt_config_img_park_frames_env() -> u64 {
@@ -2475,5 +2487,23 @@ prewarm_max = 12288\n";
         assert_eq!(parse_tu_oq_wfi(Some("1")), TU_OQ_WFI_EXPLICIT_OTHER);
         assert_eq!(parse_tu_oq_wfi(Some("2")), TU_OQ_WFI_EXPLICIT_TWO);
         assert_eq!(parse_tu_oq_wfi(Some(" 2 ")), TU_OQ_WFI_EXPLICIT_TWO);
+    }
+
+    #[test]
+    fn dead_draws_are_drawn_unless_the_switch_is_one_or_two() {
+        for (raw, want) in [
+            (None, 0),
+            (Some("0"), 0),
+            (Some("1"), 1),
+            (Some("2"), 2),
+            (Some("3"), 0),
+            (Some("-1"), 0),
+            (Some("on"), 1),
+            (Some("off"), 0),
+            (Some("?"), 0),
+        ] {
+            assert_eq!(parse_dead_draws(raw), want, "{raw:?}");
+        }
+        let _ = pn_rt_config_dead_draws_env();
     }
 }

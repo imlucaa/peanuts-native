@@ -589,6 +589,9 @@ impl Window {
         if vka_shadow_on() != 0 {
             self.shadow(seconds, frames);
         }
+        if let Some(dead) = crate::exec::dead_draws::line(frames) {
+            say!("{dead}");
+        }
         // the window's pass ends by cause
         let mut ends = 0;
         // SAFETY: room for the line.

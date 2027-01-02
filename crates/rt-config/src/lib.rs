@@ -45,7 +45,7 @@ pub use online::{
 };
 pub use parse::{
     gident_all_identity, latch_gident_all_identity, oq_auto_env, oq_cond_env,
-    parse_gpu_policy_extensions, pn_engine_config_from_env, pn_rt_config_fadd_reduce_env,
+    parse_gpu_policy_extensions, pn_engine_config_from_env, pn_rt_config_dead_draws_env, pn_rt_config_fadd_reduce_env,
     pn_rt_config_fd_alias_env, pn_rt_config_force_no_null_desc_env,
     pn_rt_config_force_no_vstores_env, pn_rt_config_gident_active, pn_rt_config_gident_env,
     pn_rt_config_hal_force_flags_env, pn_rt_config_img_park_frames_env,
