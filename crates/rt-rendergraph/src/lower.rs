@@ -725,8 +725,7 @@ impl DeadSet {
             return;
         }
         if !self.spilled {
-            for i in 0..self.inline_len {
-                let e = self.inline[i];
+            for &e in &self.inline[..self.inline_len] {
                 dst.add((e.serial, e.view), e.asp);
             }
             self.clear();
@@ -5102,7 +5101,7 @@ mod tests {
 
         // clear() returns to inline mode while preserving spilled HashMap capacity.
         let cap = ds.heads.capacity();
-        assert!(cap >= DEAD_INLINE + 1);
+        assert!(cap > DEAD_INLINE);
         ds.clear();
         assert!(ds.is_empty());
         assert!(!ds.spilled);
@@ -5122,7 +5121,8 @@ mod tests {
 
     #[test]
     fn quiet_breaks_merge_matches_sort_reference() {
-        let cases: &[(bool, &[u32], &[(u32, PlanOp)])] = &[
+        type QuietCase<'a> = (bool, &'a [u32], &'a [(u32, PlanOp)]);
+        let cases: &[QuietCase<'_>] = &[
             (false, &[], &[]),
             (false, &[2, 5, 9], &[]),
             (false, &[], &[(1, PlanOp::Work), (4, PlanOp::TfEnd)]),
