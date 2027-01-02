@@ -1682,6 +1682,8 @@ public final class PackService extends Service {
                 Outputs.begin(split);
                 return engine.run(tool, argv, log.getPath());
             }
+            j.stepNote("split", "");
+            save(j, false);
             stepLog(j, "split: Rust shader-split succeeded in " + outcome.result.elapsedMs + " ms (shaders="
                     + outcome.result.shaderCount + ", unique=" + outcome.result.uniqueCount
                     + ", mode=" + outcome.result.mode + ")");
