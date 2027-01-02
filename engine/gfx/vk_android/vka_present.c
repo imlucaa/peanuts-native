@@ -64,7 +64,6 @@ void nxhost_set_window(ANativeWindow *w) {
     if (first && w && st_frames > 0) { first = 0; pthread_t th; if (!pthread_create(&th, NULL, selftest_main, (void *)(intptr_t)st_frames)) pthread_detach(th); }
     if (w) first = 0;
 }
-
 // guest WSI borrows the window only while NVN does not own presentation.
 ANativeWindow *vka_guest_acquire_window(uint64_t *epoch) {
     pthread_mutex_lock(&g_pmu);
@@ -74,20 +73,17 @@ ANativeWindow *vka_guest_acquire_window(uint64_t *epoch) {
     pthread_mutex_unlock(&g_pmu);
     return w;
 }
-
 ANativeWindow *vka_guest_begin_wsi(uint64_t epoch) {
     pthread_mutex_lock(&g_pmu);
     ANativeWindow *w = !g_thread_up && pn_vkb_guest_window_enter(&g_guest_window, epoch) ? g_win_new : NULL;
     pthread_mutex_unlock(&g_pmu);
     return w;
 }
-
 void vka_guest_end_wsi(void) {
     pthread_mutex_lock(&g_pmu);
     if (!--g_guest_window.users && !g_guest_window.available) pthread_cond_broadcast(&g_pcv);
     pthread_mutex_unlock(&g_pmu);
 }
-
 // ---------- Swapchain ----------
 enum { NFRAME = 6, PQ = 8, PRING = 512 };
 static ANativeWindow *g_win; static PnVkbSwapchain g_sc;   // the window, the surface and swapchain on it, and its rate: present thread (rt-vk-backend, swapchain.rs)
@@ -103,7 +99,7 @@ void nxhost_picture_place(float x, float y) {
     x = x < 0 ? 0 : x > 1 ? 1 : x; y = y < 0 ? 0 : y > 1 ? 1 : y;
     g_place_x = (int)(x * 10000 + 0.5f); g_place_y = (int)(y * 10000 + 0.5f);
 }
-
+extern void pn_vkb_slow_wait_note(const char *site, uint64_t wait_ns, uint64_t want, uint64_t q, uint64_t done, uint64_t last, int gate);
 // ---------- What is drawn into the swapchain image: rt-vk-backend's present (passes.rs, overlay.rs) ----------
 // The rotated copy, FSR 1, SGSR 1, the CRT look and the launcher's overlay, each made at its first use. Here: which of them a frame takes
 static PnVkbPresent *g_vkp;   // (present thread)
@@ -268,7 +264,9 @@ static int present_one(const pq_item *it) {
         return 0;
     }
     VkResult rb_fw = VK_SUCCESS;
+    uint64_t rb_t0 = now_ns();
     for (; g_fr[k].submitted && !vka_hung() && (rb_fw = vk.vkWaitForFences(V.dev, 1, &g_fr[k].fence, VK_TRUE, 100000000ull)) == VK_TIMEOUT;) {}
+    if (g_fr[k].submitted) pn_vkb_slow_wait_note("pslot", now_ns() - rb_t0, k, vka_fence_queued(), vka_done(), (uint64_t)g_fr[k].fence, vka_gate_pending());
     if (vka_hung()) { VRED_ONCE("GPU hang: nothing more is presented"); vka_tex_drop(im); return 0; }
     // texture readback for the companion runtime (vka_readback.inc): rb is 0 unless a companion's request is queued or its copy in flight, and then this present hands over the copies that rode on frame k's fence, records the queued ones below and notes their fence. After a wait that failed the copy may be in flight still: the slot stays as it is for the next one, unless the device is lost
     int rb = atomic_load_explicit(&vka_rb_on, memory_order_relaxed);
@@ -291,6 +289,7 @@ static int present_one(const pq_item *it) {
     uint64_t acq_dt = now_ns() - t0;
     g_drawable_ns += acq_dt;
     g_fg_acq_ns += acq_dt;   // per-game-frame swapchain acquire wait
+    pn_vkb_slow_wait_note("acq", acq_dt, r && r != VK_SUBOPTIMAL_KHR ? UINT64_MAX : idx, vka_fence_queued(), vka_done(), (uint64_t)af, vka_gate_pending());
     if (r == VK_ERROR_OUT_OF_DATE_KHR || r == VK_ERROR_SURFACE_LOST_KHR) { g_sc.renew = true; vka_tex_drop(im); return 0; }
     if (r == VK_SUBOPTIMAL_KHR) pn_vkb_swapchain_suboptimal(g_vkp, &g_sc, g_win);   // presented this once; the next present recreates when the size or the rotation changed
     if (pn_sched_acq_timeout(&g_acq_to, r == VK_TIMEOUT)) {   // the presentation engine gives no image back: a new swapchain at the next present (pn_scheduler.h)
@@ -435,6 +434,7 @@ static int present_one(const pq_item *it) {
         if (ar == VK_ERROR_DEVICE_LOST) vka_device_lost("vkWaitForFences on the acquired image");
         pn_sched_acq_wait_note(aw, ar != VK_SUCCESS);
         g_fg_acq_ns += aw;   // the display holding the image back, as a wait inside the acquire is
+        pn_vkb_slow_wait_note("acqf", aw, idx, vka_fence_queued(), vka_done(), (uint64_t)af, vka_gate_pending());
     }
     // No gate pending when the copy goes to the queue (vka_dev.c vka_gate_drain_until): on Turnip the driver would hold the copy back behind the gated work while Android already shows the image. DM_VK_PRESENT_GATE_WAIT=<ms> (live; the HAL's present_gate_wait_ms: 30 on Turnip, 0 = off elsewhere): the longest wait, after which the present goes on as before
     double gw_ms = present_gate_wait_ms();
