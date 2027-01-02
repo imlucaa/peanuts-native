@@ -132,6 +132,7 @@ add_subdirectory(${ROOT}/engine/peanuts/rt ${CMAKE_CURRENT_BINARY_DIR}/peanuts_r
 # here (DM_MOD_LIBS). A library reaches the host only through dm_mod.h's table, so it links against libc, libm and what Rust's std needs of the system alone
 file(GLOB NX_MOD_DIRS LIST_DIRECTORIES true CONFIGURE_DEPENDS ${ROOT}/engine/mods/*)
 set(NX_MOD_LIBS)
+set_property(GLOBAL APPEND PROPERTY JOB_POOLS mod_crates=1)   # one cargo at a time: two at once both download a toolchain that is not there yet, and one fails
 foreach(d ${NX_MOD_DIRS})
   if(IS_DIRECTORY ${d})
     get_filename_component(m ${d} NAME)
@@ -151,7 +152,8 @@ foreach(d ${NX_MOD_DIRS})
       add_custom_command(OUTPUT ${mod_rs}
         COMMAND ${PN_CARGO} build --release --locked --target aarch64-linux-android --manifest-path ${d}/Cargo.toml --target-dir ${mod_rs_dir}
         WORKING_DIRECTORY ${ROOT}/crates
-        DEPENDS ${d}/Cargo.toml ${d}/Cargo.lock ${MOD_RS} VERBATIM)
+        DEPENDS ${d}/Cargo.toml ${d}/Cargo.lock ${MOD_RS}
+        JOB_POOL mod_crates VERBATIM)
       target_sources(pn_mod_${m} PRIVATE ${mod_rs})
       target_link_libraries(pn_mod_${m} PRIVATE ${mod_rs})
       target_link_options(pn_mod_${m} PRIVATE -Wl,--exclude-libs,ALL -Wl,--gc-sections)   # exports what its C does, no more

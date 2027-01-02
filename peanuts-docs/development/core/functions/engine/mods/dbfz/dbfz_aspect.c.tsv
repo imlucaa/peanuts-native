@@ -1,0 +1,23 @@
+kind	name	function	commit	fate	where	test	why
+function	cam_log			gone			replaced by engine/mods/dbfz/src/aspect.rs::cam_log, compared with the C by tests/test_dbfz_aspect_old_c.py
+function	live_env			gone			replaced by engine/mods/dbfz/src/host.rs::live_env, compared with the C by tests/test_dbfz_aspect_old_c.py
+function	mod_env_get			gone			replaced by engine/mods/dbfz/src/host.rs::env_get, compared with the C by tests/test_dbfz_aspect_old_c.py
+function	native_band			gone			replaced by engine/mods/dbfz/src/aspect.rs::native_band, compared with the C by tests/test_dbfz_aspect_old_c.py
+function	native_draw			gone			replaced by engine/mods/dbfz/src/aspect.rs::native_draw, compared with the C by tests/test_dbfz_aspect_old_c.py
+function	native_groups			gone			replaced by engine/mods/dbfz/src/aspect.rs::native_groups, compared with the C by tests/test_dbfz_aspect_old_c.py
+function	native_on_band			gone			replaced by engine/mods/dbfz/src/aspect.rs::native_on_band, compared with the C by tests/test_dbfz_aspect_old_c.py
+function	nbox_same			gone			replaced by engine/mods/dbfz/src/aspect.rs::nbox_same, compared with the C by tests/test_dbfz_aspect_old_c.py
+function	nbox_touch			gone			replaced by engine/mods/dbfz/src/aspect.rs::nbox_touch, compared with the C by tests/test_dbfz_aspect_old_c.py
+function	parse_shape			gone			replaced by engine/mods/dbfz/src/aspect.rs::parse_shape, compared with the C by tests/test_dbfz_aspect_old_c.py
+function	res_parsed			gone			replaced by engine/mods/dbfz/src/aspect.rs::dbfz_res_gate, compared with the C by tests/test_dbfz_aspect_old_c.py
+function	shape			gone			replaced by engine/mods/dbfz/src/aspect.rs::shape, compared with the C by tests/test_dbfz_aspect_old_c.py
+function	ui_attach_once			gone			replaced by engine/mods/dbfz/src/aspect.rs::ui_attach_once, compared with the C by tests/test_dbfz_aspect_old_c.py
+function	ui_done			gone			replaced by engine/mods/dbfz/src/aspect.rs::ui_done, compared with the C by tests/test_dbfz_aspect_old_c.py
+function	ui_element			gone			replaced by engine/mods/dbfz/src/aspect.rs::ui_element, compared with the C by tests/test_dbfz_aspect_old_c.py
+function	ui_hook			gone			replaced by engine/mods/dbfz/src/aspect.rs::ui_hook, compared with the C by tests/test_dbfz_aspect_old_c.py
+function	ui_init			gone			replaced by engine/mods/dbfz/src/aspect.rs::ui_init, compared with the C by tests/test_dbfz_aspect_old_c.py
+function	ui_is_slate			gone			replaced by engine/mods/dbfz/src/aspect.rs::ui_is_slate, compared with the C by tests/test_dbfz_aspect_old_c.py
+function	ui_live			gone			replaced by engine/mods/dbfz/src/aspect.rs::ui_live, compared with the C by tests/test_dbfz_aspect_old_c.py
+function	ui_mark			gone			replaced by engine/mods/dbfz/src/aspect.rs::ui_mark, compared with the C by tests/test_dbfz_aspect_old_c.py
+function	view_constrain			gone			replaced by engine/mods/dbfz/src/aspect.rs::view_constrain, compared with the C by tests/test_dbfz_aspect_old_c.py
+branch	if ((e = mod_env_get("DM_DBFZ_UI_VS")) && *e)	ui_init		gone			replaced by engine/mods/dbfz/src/aspect.rs::ui_init, compared with the C by tests/test_dbfz_aspect_old_c.py

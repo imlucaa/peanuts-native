@@ -77,12 +77,12 @@ int main(void) {
     dm_mod_load(libs, live); assert(!is_open(lib) && !is_open(dbfz) && !vka_vertex_hook); host_answers(dir);
     // a gate nothing serves that the library does not list: still nothing opened
     present[OBS_UE_REGION] = 1;
-    dm_mod_load(libs, live); assert((LIB_STAYS || !is_open(lib)) && !is_open(dbfz) && !attached[35] && !attached[36] && !attached[37]); host_answers(dir);
+    dm_mod_load(libs, live); assert((LIB_STAYS || (!is_open(lib) && !is_open(dbfz))) && !attached[35] && !attached[36] && !attached[37]); host_answers(dir);
     present[OBS_UE_REGION] = 0;
     // the library's two gates (35 and 36, release/obs-gates.tsv), the first already served by a part of the host: that one stays the host's
     present[35] = present[36] = 1; attached[35] = builtin;
     const dm_mod_host_t *g_host = dm_mod_load(libs, live);
-    assert(is_open(lib) && !is_open(dbfz) && attached[35] == builtin && attached[36] && attached[36] != builtin && !attached[37] && !vka_vertex_hook);
+    assert(is_open(lib) && (LIB_STAYS || !is_open(dbfz)) && attached[35] == builtin && attached[36] && attached[36] != builtin && !attached[37] && !vka_vertex_hook);
     assert(dm_mod_save_hidden("peanuts_extra_cups.bin") && !dm_mod_save_hidden("userdata.dat"));   // its hooks answer now
     assert(!dm_mod_rom_redirect("UI/EUen/message.sarc"));   // no extra track raced: the path as asked
     dm_mod_save_commit_extra("UserSave", dir);   // no cups table: nothing of its own to write

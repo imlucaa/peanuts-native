@@ -1,0 +1,19 @@
+# A workspace of its own: the library is one game's and links nothing of crates/ (engine/mods/README.md)
+[workspace]
+
+[package]
+name = "mod-dbfz"
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.85"
+license = "GPL-3.0-only"
+description = "The Rust half of libpn_mod_dbfz.so: Dragon Ball FighterZ at the picture's shape"
+publish = false
+
+[lib]
+crate-type = ["staticlib"]
+
+[profile.release]
+lto = true
+codegen-units = 1
+panic = "abort"

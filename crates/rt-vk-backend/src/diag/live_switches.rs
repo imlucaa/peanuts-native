@@ -266,7 +266,7 @@ const LIVE: &[&str] = &[
     "DM_DBFZ_CS_SHIFT",
     "DM_DBFZ_UI",
     "DM_DBFZ_UI_LOG",
-    "DM_DBFZ_VSCAM", // the DRAGON BALL FighterZ mod (engine/mods/dbfz/dbfz_aspect.c, through dm_mod.h env_str)
+    "DM_DBFZ_VSCAM", // the DRAGON BALL FighterZ mod (engine/mods/dbfz/src/aspect.rs, through dm_mod.h env_str)
 ];
 
 /// What the log line says of a key's kind.

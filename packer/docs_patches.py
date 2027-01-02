@@ -16,7 +16,7 @@ OUT = REPO / 'peanuts-docs' / 'agents' / 'game-patches.md'
 SDK = REPO / 'packer/sdk_patches.py'
 SDK_DATA = REPO / 'packer/sdk_patches.tsv'   # its rows (CUTS, BINDING), which it reads
 HOST = ['engine/host', 'engine/gfx', 'engine/mods']   # tracked files only (a mod library's code is a game's too): engine/host/gen and other build output are git-ignored
-HOST_EXT = ('.c', '.m', '.mm', '.h', '.swift')
+HOST_EXT = ('.c', '.m', '.mm', '.h', '.swift', '.rs')   # .rs: the mod libraries' crates
 # What a build-keyed host table does (the table's name in the source; a row of another table is listed under its own name)
 TABLES = {'fps_lock': 'engine frame limit set to fps_target (profile fps_lock row)', 'drs_floor': 'dynamic-resolution floor kept by the host (profile drs_floor row)'}
 # Profile keys that are not behaviour switches: per-game data or controls, not something the host does differently

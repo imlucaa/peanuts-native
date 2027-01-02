@@ -1,0 +1,9 @@
+kind	name	function	commit	fate	where	test	why
+function	main			gone			replaced by engine/mods/dbfz/src/aspect/tests.rs::case (its six shapes) and tests/test_dbfz_aspect_old_c.py (dm_mod_init and the gate number)
+function	set_res			gone			replaced by engine/mods/dbfz/src/aspect/tests.rs::set_res
+function	t_frame			gone			replaced by engine/mods/dbfz/src/aspect/tests.rs::table
+function	t_gate			gone			replaced by tests/test_dbfz_aspect_old_c.py's t_gate: the crate has no gate to register
+function	t_log			gone			replaced by engine/mods/dbfz/src/aspect/tests.rs::table (the log is printf)
+function	t_main_build			gone			replaced by engine/mods/dbfz/src/aspect/tests.rs::table
+function	t_vertex_hook			gone			replaced by engine/mods/dbfz/src/aspect/tests.rs::table
+function	t_vp_adjust			gone			replaced by engine/mods/dbfz/src/aspect/tests.rs::table

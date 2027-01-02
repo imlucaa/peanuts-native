@@ -207,15 +207,17 @@ rt-mod-cargo:
 $(B)/t_mod: t_mod.c ../hle_mod.c ../dm_mod.h rt-mod-cargo | $(B)
 	$(CLANG) -O1 -g -Wall -Wextra -Wno-unused-function -D_GNU_SOURCE -I.. -DLIB_STAYS=$(if $(filter Darwin,$(shell uname -s)),1,0) -o $@ t_mod.c ../hle_mod.c -DPN_HAS_RT_CONFIG=1 $(RT_TARGET)/mods/release/librt_host.a -lpthread -ldl -lm
 # dyld keeps an image with thread-local storage, which Rust's std has, mapped after dlclose: LIB_STAYS above.
-# The Rust half (the crate mod-ctgp) is built as app/host/CMakeLists.txt builds it, for this machine
-MOD_CTGP_RS = $(RT_TARGET)/mods/release/libmod_ctgp.a
-$(MOD_CTGP_RS): $(shell find ../../mods/ctgp/src -name '*.rs') ../../mods/ctgp/Cargo.toml ../../mods/ctgp/Cargo.lock
-	cd $(RT_CRATES) && $(CARGO) build --release --locked --quiet --manifest-path ../engine/mods/ctgp/Cargo.toml --target-dir $(RT_TARGET)/mods
-$(B)/libpn_mod_ctgp.so: LOCAL = $(if $(filter Darwin,$(shell uname -s)),,-Wl,--exclude-libs,ALL)   # exports what its C does, no more
-$(B)/libpn_mod_ctgp.so: $(wildcard ../../mods/ctgp/*.c ../../mods/ctgp/*.h) $(MOD_CTGP_RS) ../dm_mod.h ../dm_input.h | $(B)
-	$(CLANG) -O1 -g -Wall -Wextra -Wno-unused-function -D_GNU_SOURCE -shared -fPIC -fvisibility=hidden -I.. -o $@ $(wildcard ../../mods/ctgp/*.c) $(MOD_CTGP_RS) $(LOCAL) -lpthread -ldl -lm
-$(B)/libpn_mod_dbfz.so: $(wildcard ../../mods/dbfz/*.c ../../mods/dbfz/*.h) ../dm_mod.h | $(B)
-	$(CLANG) -O1 -g -Wall -Wextra -Wno-unused-function -D_GNU_SOURCE -shared -fPIC -fvisibility=hidden -I.. -o $@ $(wildcard ../../mods/dbfz/*.c) -lm
+# Each library with its Rust half (the crate mod-<name>), built as app/host/CMakeLists.txt builds it, for this machine
+comma := ,
+define MOD_LIB
+$(RT_TARGET)/mods/release/libmod_$(1).a: $(shell find ../../mods/$(1)/src -name '*.rs') ../../mods/$(1)/Cargo.toml ../../mods/$(1)/Cargo.lock
+	cd $$(RT_CRATES) && $$(CARGO) build --release --locked --quiet --manifest-path ../engine/mods/$(1)/Cargo.toml --target-dir $$(RT_TARGET)/mods
+$(B)/libpn_mod_$(1).so: LOCAL = $$(if $$(filter Darwin,$$(shell uname -s)),,-Wl$$(comma)--exclude-libs$$(comma)ALL)   # exports what its C does, no more
+$(B)/libpn_mod_$(1).so: $(wildcard ../../mods/$(1)/*.c ../../mods/$(1)/*.h) $(RT_TARGET)/mods/release/libmod_$(1).a ../dm_mod.h | $(B)
+	$$(CLANG) -O1 -g -Wall -Wextra -Wno-unused-function -D_GNU_SOURCE -shared -fPIC -fvisibility=hidden -I.. -o $$@ $(wildcard ../../mods/$(1)/*.c) $(RT_TARGET)/mods/release/libmod_$(1).a $$(LOCAL) -lpthread -ldl -lm
+endef
+$(foreach m,ctgp dbfz,$(eval $(call MOD_LIB,$(m))))
+$(B)/libpn_mod_ctgp.so: ../dm_input.h
 # the Unreal 4.27 page alignment (#236)
 run: $(B)/t_sa_align
 $(B)/t_sa_align: t_sa_align.c ../../include/pn_memory.h $(RT_LIB) | $(B)
