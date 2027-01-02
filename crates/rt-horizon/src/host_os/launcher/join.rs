@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-only
 //! The controller applet's join screen ([`crate::pad_join`]), drawn by the launcher (CtrlScreen.java) and fed here by the pads' keys and the screen's buttons. While it is open, L and R
-//! held together join a controller, A on a joined one ends it once enough have joined, and B cancels; sticks and touches are held. With no controller on player 1 and the on-screen
+//! held together join a controller, A on a joined one ends it once enough have joined, and B cancels (player 1's) or leaves a place; sticks and touches are held. With no controller on player 1 and the on-screen
 //! controls shown, they are player 1's, as a console's handheld controller; they take player 1 by the screen's own button when it is open or held by the players taken over.
 
 use super::super::Text;
@@ -11,7 +11,8 @@ use super::devices::{ON_SCREEN, Owner, device_of};
 use super::{Held, PLAYERS, hold, input, log, now_ns, write_text};
 use crate::pad_join::{
     PN_JOIN_OK, PnJoinArg, PnPadJoin, pn_hz_join_can_end, pn_hz_join_cancel, pn_hz_join_count,
-    pn_hz_join_finish, pn_hz_join_first, pn_hz_join_first_free, pn_hz_join_keep, pn_hz_join_start,
+    pn_hz_join_finish, pn_hz_join_first, pn_hz_join_first_free, pn_hz_join_gives_way,
+    pn_hz_join_keep, pn_hz_join_own, pn_hz_join_start,
 };
 use std::ffi::{c_char, c_int, c_void};
 use std::fmt::Write;
@@ -138,6 +139,7 @@ fn open(input: &mut Held, wanted: &PnJoinArg) {
     let just_used = pressed != 0 && now.wrapping_sub(pressed) < JUST_USED;
     let stays = holds[0] == ON_SCREEN || just_used;
     pn_hz_join_keep(join, if stays { holds[0] } else { null() });
+    pn_hz_join_own(join, input.devices.own());
     let (at, players, min, max) = screen.ended;
     screen.again = dm_opmode() == 0
         && players >= 2
@@ -171,7 +173,8 @@ fn field(text: &str, room: usize) -> String {
 }
 
 /// The screen's state as text, one line each, the fields by tabs: "open\t<min>\t<max>\t<single>\t<can end>\t<touch can join>\t<asked again>", then for each player up to the maximum
-/// "<player>\t<device, -1 open, -2 the on-screen controls>\t<name>\t<colour RRGGBBAA or ->\t<the game's text>". Closed, how the last one ended: "closed\t<1 OK, -1 canceled, 0 none
+/// "<player>\t<device, -1 open, -2 the on-screen controls>\t<name>\t<colour RRGGBBAA or ->\t<the game's text>", then
+/// "change\t<1: B leaves a place, but player 1's cancels>\t<the player whose place the next controller's L + R takes, 0 nobody's>". Closed, how the last one ended: "closed\t<1 OK, -1 canceled, 0 none
 /// yet>\t<players, with OK>\t<1: the on-screen controls are player 1>". The length, cut to `n` - 1.
 ///
 /// # Safety
@@ -228,6 +231,14 @@ pub unsafe extern "C" fn nxhost_ctrl_state(to: *mut c_char, n: c_int) -> c_int {
             device_of(*who),
             field(&name, 63),
             field(&text, 0x80)
+        );
+    }
+    if input.screen.open {
+        let gives_way = pn_hz_join_gives_way(join) + 1;
+        let _ = writeln!(
+            state,
+            "change\t{}\t{gives_way}",
+            u8::from(!join.provisional)
         );
     }
     // SAFETY: the caller's contract.

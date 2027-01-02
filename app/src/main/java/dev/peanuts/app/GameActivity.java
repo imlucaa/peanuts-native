@@ -1594,7 +1594,7 @@ public final class GameActivity extends Activity implements SurfaceHolder.Callba
         inputManager.registerInputDeviceListener(this, ui);
         padMotion = new PadMotion();
         order = new PadOrder(new PadOrder.Host() {
-            @Override public int add(PadOrder.Pad p) { ControllersBridge.padSetup(GameActivity.this, p.id, titleId()); int pl = Native.deviceAdded(p.id, joyCons.place(p), joyCons.is(p.id)); if (pl >= 0) padConnected(p.id); return pl; }
+            @Override public int add(PadOrder.Pad p) { ControllersBridge.padSetup(GameActivity.this, p.id, titleId()); int pl = Native.deviceAdded(p.id, joyCons.place(p), joyCons.is(p.id)); if (PadOrder.builtIn(p)) Native.deviceOwn(p.id); if (pl >= 0) padConnected(p.id); return pl; }
             @Override public int first(PadOrder.Pad p) {
                 if (joyCons.is(p.id)) Native.deviceAdded(p.id, joyCons.place(p), true);   // one the game let go comes back by its letters
                 int pl = Native.deviceFirst(p.id, joyCons.place(p));

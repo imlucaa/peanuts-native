@@ -73,6 +73,9 @@ public final class Native {
     /** A gamepad connected (player 0..7, -1 when every player is taken) or gone. */
     static native int deviceAdded(int device, String name, boolean labelled);
 
+    /** A device added is the handheld's own controls (PadOrder.builtIn): in the Players window they give way to a controller that wants in */
+    static native void deviceOwn(int device);
+
     static native void deviceRemoved(int device);
 
     /** One controller's own setup (the Controllers page): its button map (as DM_PAD_MAP, "" for the default), each stick's dead zone (< 0: the default) and range (<= 0: 1), the right stick's inverted axes (1 left / right, 2 up / down); at once */

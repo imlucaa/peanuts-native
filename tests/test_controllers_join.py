@@ -62,6 +62,9 @@ class Source(unittest.TestCase):
         self.assertIn('if holds[0].is_null() && input.touches.controls.enabled {', host, 'the on-screen controls taken over only while shown')
         self.assertIn('pn_hz_join_first(join, ON_SCREEN)', host)
         self.assertIn('pn_hz_join_first_free(join, ON_SCREEN)', host)
+        self.assertIn('if (PadOrder.builtIn(p)) Native.deviceOwn(p.id);', act, "the handheld's own controls give way in the window")
+        self.assertIn('pn_hz_join_own(join, input.devices.own());', host)
+
     def test_page_is_wired(self):
         man = (APP / 'main/AndroidManifest.xml').read_text(encoding='utf-8')
         self.assertIn('android:name="dev.peanuts.controllers.ControllersActivity"', man)

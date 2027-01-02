@@ -51,6 +51,10 @@ public final class PadOrderJvmTest {
         check(docked.plays(GAMESIR.id) && !docked.plays(ODIN.id), "chosen controller frees the idle handheld slot on TV");
         check(PadOrder.rank(GAMESIR, "", false) == PadOrder.CONTROLLER && PadOrder.rank(XIAOMI, "", false) == PadOrder.OTHER && PadOrder.rank(XIAOMI_FULL, "", false) == PadOrder.OTHER, "ranks");
         check(PadOrder.rank(BUILT_IN, "", false) == PadOrder.OWN && PadOrder.rank(KEYBOARD, "", false) == PadOrder.EXTERNAL && PadOrder.rank(XIAOMI, "d-uinput", false) == PadOrder.CHOSEN, "ranks 2");
+        PadOrder.Pad ayaneo = new PadOrder.Pad(18, "d-ayaneo", "AYANEO Controller", true, true, 0x4001);   // as an AYANEO Pocket FIT reports it
+        check(PadOrder.builtIn(ayaneo) && PadOrder.builtIn(ODIN) && PadOrder.builtIn(BUILT_IN) && !PadOrder.builtIn(GAMESIR) && !PadOrder.builtIn(XBOX_AYN)
+                && !PadOrder.builtIn(new PadOrder.Pad(19, "d", "Xbox Wireless Controller", true, true, 0x4001)), "the handheld's own controls in the Players window");
+        check(PadOrder.rank(ayaneo, "", false) == PadOrder.CONTROLLER, "AYANEO's rank as a controller, as before");
         check(PadOrder.own(ODIN) && PadOrder.own(BUILT_IN) && !PadOrder.own(GAMESIR) && !PadOrder.own(XIAOMI_FULL) && !PadOrder.own(KEYBOARD), "own: built in, or AYN's");
         check(!PadOrder.own(XBOX_AYN) && PadOrder.rank(XBOX_AYN, "", false) == PadOrder.CONTROLLER && PadOrder.rank(XBOX_AYN, "", true) == PadOrder.CONTROLLER,
                 "a controller AYN's mapping service sends on under AYN's ID is a controller, in the hands and at a TV");

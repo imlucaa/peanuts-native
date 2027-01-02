@@ -21,6 +21,13 @@
 //! One change from the console ([`pn_hz_join_keep`]): a taken-over player 1 that was just used (it chose the mode that opened the
 //! screen) stays player 1 at the first L + R of another controller, which joins after it: a friend handed a controller joins as player 2
 //! at once, and player 1 does not press L + R again. Not for one player.
+//!
+//! Two more, so that a place can change hands on the screen (on a console the handheld's own controls are two Joy-Con that come off, and
+//! the applet is opened again to start over). With every place taken by L + R, L + R of one more controller takes the place of the
+//! handheld's own controls ([`pn_hz_join_own`]), whichever player they are: they are there without anybody having brought them, where every
+//! other controller is in somebody's hands. They leave as a controller that disconnects does (left justify: the ones after them move up, so
+//! the players keep the order of their L + R). Without them on a player nobody gives way. And B on a joined controller that is not player
+//! 1's leaves its place. Neither counts before the first L + R, which starts the numbering again anyway.
 
 use std::ffi::{c_char, c_void};
 use std::ptr::null;
@@ -95,6 +102,8 @@ pub struct PnPadJoin {
     pub provisional: bool,
     /// The taken-over player 1 that stays at that L + R ([`pn_hz_join_keep`]), NULL: none.
     pub keep: *const c_void,
+    /// The handheld's own controls, which give way when every place is taken ([`pn_hz_join_own`]), NULL: none.
+    pub own: *const c_void,
 }
 
 const NO_KEYS: PnJoinKeys = PnJoinKeys {
@@ -133,6 +142,7 @@ impl PnPadJoin {
             done: PN_JOIN_OPEN,
             provisional: false,
             keep: null(),
+            own: null(),
         };
         if arg.take_over {
             let mut n = 0;
@@ -197,7 +207,11 @@ impl PnPadJoin {
                 }
             }
             A if down && self.of(owner).is_some() => self.finish(),
-            B if down && self.of(owner) == Some(0) => self.done = PN_JOIN_CANCELED,
+            B if down => match self.of(owner) {
+                Some(0) => self.done = PN_JOIN_CANCELED,
+                Some(p) if !self.provisional => self.leave(p),
+                _ => {}
+            },
             _ => {}
         }
         None
@@ -216,11 +230,33 @@ impl PnPadJoin {
         } else if self.of(owner).is_some() {
             return None;
         }
-        let open = self.player[..self.max as usize]
-            .iter()
-            .position(|o| o.is_null())?;
+        if let Some(p) = self.gives_way() {
+            self.leave(p);
+        }
+        let open = self.open()?;
         self.player[open] = owner;
         Some(open)
+    }
+
+    /// The first open place.
+    fn open(&self) -> Option<usize> {
+        let places = &self.player[..self.max as usize];
+        places.iter().position(|o| o.is_null())
+    }
+
+    /// The player whose place the L + R of one more controller takes: the handheld's own controls', with every place taken.
+    fn gives_way(&self) -> Option<usize> {
+        if self.done != PN_JOIN_OPEN || self.provisional || self.open().is_some() {
+            return None;
+        }
+        self.of(self.own)
+    }
+
+    fn leave(&mut self, player: usize) {
+        self.player[player] = null();
+        if self.arg.left_justify {
+            self.player.sort_by_key(|o| o.is_null()); // stable: the joined ones in their order, then the open ones
+        }
     }
 
     fn first_free(&self, owner: *const c_void) -> bool {
@@ -234,11 +270,11 @@ impl PnPadJoin {
         if self.keep == owner {
             self.keep = null();
         }
+        if self.own == owner {
+            self.own = null();
+        }
         if let Some(p) = self.of(owner) {
-            self.player[p] = null();
-            if self.arg.left_justify {
-                self.player.sort_by_key(|o| o.is_null()); // stable: the joined ones in their order, then the open ones
-            }
+            self.leave(p);
         }
         for k in &mut self.keys {
             if k.owner == owner {
@@ -335,6 +371,19 @@ pub extern "C" fn pn_hz_join_finish(join: &mut PnPadJoin) {
 pub extern "C" fn pn_hz_join_keep(join: &mut PnPadJoin, owner: *const c_void) {
     let keeps = join.provisional && join.max > 1 && join.player[0] == owner;
     join.keep = if keeps { owner } else { null() };
+}
+
+/// `owner` is the handheld's own controls, joined or not; NULL for none. With every place taken they give theirs to the next controller
+/// that presses L + R.
+#[unsafe(no_mangle)]
+pub extern "C" fn pn_hz_join_own(join: &mut PnPadJoin, owner: *const c_void) {
+    join.own = owner;
+}
+
+/// The player whose place the next controller's L + R takes (0 is player 1), -1: nobody's.
+#[unsafe(no_mangle)]
+pub extern "C" fn pn_hz_join_gives_way(join: &PnPadJoin) -> i32 {
+    join.gives_way().map_or(-1, |p| p as i32)
 }
 
 /// A controller's L, R, A or B (`DM_BTN_*`) going down or up. The player a controller joined on, else -1.
@@ -459,11 +508,12 @@ mod tests {
         assert_eq!(lr(&mut j, 1), Some(1));
         assert_eq!(lr(&mut j, 3), None, "every player taken");
         assert_eq!(lr(&mut j, 2), None, "joined already");
-        j.key(pad(1), B, true);
+        j.key(pad(3), B, true);
         j.key(pad(3), A, true);
         assert_eq!(
-            j.done, PN_JOIN_OPEN,
-            "neither player 1's B nor a joined one's A"
+            (j.done, players(&j)),
+            (PN_JOIN_OPEN, vec![2, 1]),
+            "one that has not joined ends and cancels nothing"
         );
         j.key(pad(1), A, true);
         j.key(pad(2), B, true);
@@ -535,6 +585,89 @@ mod tests {
             assert_eq!(players(&j), taken);
             j.gone(pad(1));
             assert_eq!(players(&j), after);
+        }
+    }
+
+    #[test]
+    fn the_handhelds_own_controls_give_way() {
+        // (its player before, the most players, left justify): the handheld is 9, 5 is one more controller
+        for (joined, left_justify, after) in [
+            (vec![1, 9], true, vec![1, 5]),
+            (vec![9, 1], true, vec![1, 5]),
+            (vec![9, 1], false, vec![5, 1]),
+            (vec![1, 9, 2], true, vec![1, 2, 5]),
+            (vec![1, 2, 3, 9], true, vec![1, 2, 3, 5]),
+            (vec![9], true, vec![5]),
+        ] {
+            let most = joined.len() as i32;
+            let a = PnJoinArg {
+                left_justify,
+                ..arg(0, most)
+            };
+            let mut j = PnPadJoin::start(a, &held(&[]), 0xff);
+            pn_hz_join_own(&mut j, pad(9));
+            for &n in &joined {
+                assert_eq!(pn_hz_join_gives_way(&j), -1, "a place is open");
+                lr(&mut j, n);
+            }
+            let p = joined.iter().position(|&n| n == 9);
+            assert_eq!(pn_hz_join_gives_way(&j), p.map_or(-1, |p| p as i32));
+            for &n in &joined {
+                assert_eq!(lr(&mut j, n), None, "not to one that has joined");
+            }
+            assert_eq!(players(&j), joined);
+            assert_eq!(lr(&mut j, 5), after.iter().position(|&n| n == 5));
+            assert_eq!(pn_hz_join_gives_way(&j), -1);
+            assert_eq!(lr(&mut j, 9), None, "nobody gives way to them");
+            assert_eq!(lr(&mut j, 6), None, "nor to anybody else");
+            assert_eq!(players(&j), after);
+        }
+    }
+
+    #[test]
+    fn two_joy_cons_after_the_handheld_opened_the_screen() {
+        // the handheld (9) chose the mode and is kept; both Joy-Cons join, the first one is player 1
+        let mut j = PnPadJoin::start(arg(2, 2), &held(&[9]), 0xf);
+        pn_hz_join_own(&mut j, pad(9));
+        pn_hz_join_keep(&mut j, pad(9));
+        assert_eq!((lr(&mut j, 1), players(&j)), (Some(1), vec![9, 1]));
+        assert_eq!((lr(&mut j, 2), players(&j)), (Some(1), vec![1, 2]));
+        // taken over and full: the first L + R starts again as ever, the kept player 1 stays
+        let mut j = PnPadJoin::start(arg(2, 2), &held(&[1, 9]), 0xf);
+        pn_hz_join_own(&mut j, pad(9));
+        assert_eq!(pn_hz_join_gives_way(&j), -1);
+        pn_hz_join_keep(&mut j, pad(1));
+        assert_eq!((lr(&mut j, 2), players(&j)), (Some(1), vec![1, 2]));
+        // gone, they give no way
+        let mut j = PnPadJoin::start(arg(2, 2), &held(&[]), 0xf);
+        pn_hz_join_own(&mut j, pad(9));
+        lr(&mut j, 9);
+        lr(&mut j, 1);
+        j.gone(pad(9));
+        assert_eq!((players(&j), j.own.is_null()), (vec![1], true));
+    }
+
+    #[test]
+    fn b_leaves_a_place() {
+        for (left_justify, after) in [(true, vec![1, 3]), (false, vec![1, 0, 3])] {
+            let a = PnJoinArg {
+                left_justify,
+                ..arg(3, 4)
+            };
+            let mut j = PnPadJoin::start(a, &held(&[1, 2, 3]), 0xf);
+            j.key(pad(2), B, true);
+            assert_eq!(players(&j), vec![1, 2, 3], "taken over: nobody has joined");
+            for n in 1..=3 {
+                lr(&mut j, n);
+            }
+            j.key(pad(2), B, false);
+            assert!(j.can_end());
+            j.key(pad(2), B, true);
+            assert_eq!((j.done, players(&j)), (PN_JOIN_OPEN, after));
+            assert!(!j.can_end(), "two of three");
+            assert!(lr(&mut j, 2).is_some(), "and joins again");
+            j.key(pad(1), B, true);
+            assert_eq!(j.done, PN_JOIN_CANCELED, "player 1's still cancels");
         }
     }
 

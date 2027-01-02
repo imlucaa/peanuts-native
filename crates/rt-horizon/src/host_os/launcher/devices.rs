@@ -15,7 +15,7 @@ use crate::gamepad::{
     pn_hz_gamepad_map_parse, pn_hz_gamepad_read,
 };
 use crate::pad_gyro::PnPadGyro;
-use crate::pad_join::{pn_hz_join_gone, pn_hz_join_key};
+use crate::pad_join::{pn_hz_join_gone, pn_hz_join_key, pn_hz_join_own};
 use crate::pad_slots::{
     PN_PAD_NAME, PnPadSlots, pn_hz_slot_back, pn_hz_slot_fill, pn_hz_slot_first, pn_hz_slot_free,
     pn_hz_slot_mask, pn_hz_slot_of, pn_hz_slot_press, pn_hz_slot_swap, pn_hz_slot_take,
@@ -119,6 +119,8 @@ struct Known {
     name: Name,
     /// The keys down when the game let it go.
     held: u32,
+    /// The handheld's own controls ([`nxhost_input_device_own`]).
+    own: bool,
 }
 
 /// A controller's own setup (the launcher's Controllers page): its button map and sticks, set before or after it connects, live while it plays. One without takes `DM_PAD_MAP` and
@@ -209,12 +211,22 @@ impl Devices {
             labelled,
             name: name_from(name),
             held: 0,
+            own: self.known(device).is_some_and(|k| k.own),
         };
         if let Some(known) = self.known_mut(device) {
             *known = now;
         } else if self.known.len() < DEVICES {
             self.known.push(now);
         }
+    }
+
+    /// The handheld's own controls, [`NOBODY`] for none. Of two, the ones with a player.
+    pub fn own(&self) -> Owner {
+        let own = || self.known.iter().filter(|k| k.own).map(|k| owner(k.device));
+        own()
+            .find(|o| self.slots.owner.contains(o))
+            .or_else(|| own().next())
+            .unwrap_or(NOBODY)
     }
 
     fn setup(&self, owner: Owner) -> Option<&Setup> {
@@ -575,6 +587,22 @@ pub unsafe extern "C" fn nxhost_input_device_added(
     index(input().devices.take(device, name, labelled))
 }
 
+/// A device added is the handheld's own controls: on the join screen they give way to a controller that wants in.
+#[unsafe(no_mangle)]
+pub extern "C" fn nxhost_input_device_own(device: c_int) {
+    let mut input = input();
+    let Input {
+        devices, screen, ..
+    } = &mut *input;
+    if let Some(known) = devices.known_mut(device) {
+        known.own = true;
+        let join = &screen.join;
+        if screen.open && (join.own == NOBODY || !join.player.contains(&join.own)) {
+            pn_hz_join_own(&mut screen.join, owner(device));
+        }
+    }
+}
+
 #[unsafe(no_mangle)]
 pub extern "C" fn nxhost_input_device_removed(device: c_int) {
     let mut input = input();
@@ -751,7 +779,21 @@ fn join_key(
     if !matches!(button, A | B | L | R) {
         return;
     }
+    let settled = !screen.join.provisional;
+    let before = screen.join.player;
     let joined = pn_hz_join_key(&mut screen.join, who, button, down);
+    // (the first L + R clears the players taken over, which is no one leaving)
+    for (player, left) in before.iter().enumerate() {
+        if settled && *left != NOBODY && !screen.join.player.contains(left) {
+            log(format_args!(
+                "controller applet: device {} ({}) leaves player {}{}",
+                device_of(*left),
+                devices.name_of(*left),
+                player + 1,
+                if *left == who { "" } else { ": it gives way" }
+            ));
+        }
+    }
     if joined >= 0 {
         let name = devices.known(device).map(|k| k.name);
         log(format_args!(

@@ -92,6 +92,7 @@ int32_t nxhost_auto_status(char *out, int32_t n);   // crates/rt-scheduler rate_
 #pragma weak nxhost_input_device_player
 #pragma weak nxhost_input_device_first
 #pragma weak nxhost_input_device_setup
+#pragma weak nxhost_input_device_own
 #pragma weak nxhost_input_anti_deadzone
 #pragma weak nxhost_rumble_callback
 #pragma weak nxhost_rumble_route
@@ -541,6 +542,7 @@ JNIEXPORT jint JNICALL Java_dev_peanuts_app_Native_deviceAdded(JNIEnv *env, jcla
     (void)cls; if (!nxhost_input_device_added) return -1;
     char *n = name ? jstr(env, name) : NULL; int p = nxhost_input_device_added(device, n, labelled); free(n); return p;
 }
+JNIEXPORT void JNICALL Java_dev_peanuts_app_Native_deviceOwn(JNIEnv *env, jclass cls, jint device) { (void)env; (void)cls; if (nxhost_input_device_own) nxhost_input_device_own(device); }
 JNIEXPORT void JNICALL Java_dev_peanuts_app_Native_deviceRemoved(JNIEnv *env, jclass cls, jint device) { (void)env; (void)cls; if (nxhost_input_device_removed) nxhost_input_device_removed(device); }
 JNIEXPORT void JNICALL Java_dev_peanuts_app_Native_deviceSetup(JNIEnv *env, jclass cls, jint device, jstring map, jfloat dzl, jfloat dzr, jfloat rl, jfloat rr, jint inv) {
     (void)cls; if (!nxhost_input_device_setup) return;

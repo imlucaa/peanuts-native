@@ -172,7 +172,9 @@ static void plays(int rust, const void *a) {
 // The applets: the launcher's side answers from the thread that asks, and presses keys and the screen's buttons from another
 static int shown(void *ctx, const char *t, const char *s, const char *g, const char *i, int most, int least, char *out, int room) { TRACE("<box %d %s|%s|%s|%s %d %d %d>", *(int *)ctx, t, s, g, i, most, least, room); TRACE("%d", EITHER(nxhost_input_key)(1, 96, true)); EITHER(nxhost_input_touch2)(0, 1, 0.935f, 0.55f, 0); look(); snprintf(out, (size_t)room, "typed in the box"); return *(int *)ctx; }
 static int picked(void *ctx, const char *const *n, const int *offered, int count, int def) { TRACE("<picker %s %s %d %d %d %d>", n[0], n[1], offered[0], offered[1], count, def); return *(int *)ctx; }
-static char state[2000]; static void screen(void) { int n = EITHER(nxhost_ctrl_state)(state, sizeof state); TRACE("%d %s", n, state); n = EITHER(nxhost_ctrl_state)(state, 20); TRACE("%d %s\n", n, state); }
+// (an open screen's last line, "change", is not in the C: checked and cut off)
+static char state[2000]; static int as_the_c(int n) { char *l = is_rust ? strstr(state, "\nchange\t") : NULL; if (!l) return n; if (strlen(l) != 12 || strcmp(l + 9, "\t0\n") || l[8] < '0' || l[8] > '1') TRACE("<change?%s>", l); int cut = (int)strlen(l + 1); l[1] = 0; return n - cut; }
+static void screen(void) { int n = as_the_c(EITHER(nxhost_ctrl_state)(state, sizeof state)); TRACE("%d %s", n, state); n = EITHER(nxhost_ctrl_state)(state, 20); TRACE("%d %s\n", n, state); }
 static pthread_t presses; static int how, opened;
 static void *press(void *a) {
     (void)a; screen(); static const int L1 = 102, R1 = 103;

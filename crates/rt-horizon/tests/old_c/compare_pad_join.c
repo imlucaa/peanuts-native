@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-only
 // crates/rt-horizon/src/pad_slots.rs and pad_join.rs against the C they were ported from (old_pad_slots.h, old_pad_join.h): random calls, the answer and the whole state
-// compared after each. It also fails when a kind of answer was never seen. Built and run by tests/test_pad_join_old_c.py.
+// compared after each. Two rules of pad_join.rs are not in the C: the handheld's own controls give way with every place taken, and B leaves a place. The C's state
+// gets exactly those changes here (beyond_the_c) and is compared on; half the runs have no such controls. It also fails when a kind of answer was never seen. Built and run by tests/test_pad_join_old_c.py.
 #include <stdlib.h>
 #include "old_pad_join.h"
 #include "pn_horizon.h"
@@ -9,9 +10,9 @@ static uint32_t rnd(uint32_t n) { rs ^= rs << 13; rs ^= rs >> 7; rs ^= rs << 17;
 static long nf, checks;
 #define SAME(a, b) do { long long a_ = (long long)(a), b_ = (long long)(b); checks++; if (a_ != b_ && nf++ < 10) \
     printf("FAIL line %d: %s: C %lld, Rust %lld\n", __LINE__, #b, a_, b_); } while (0)
-enum { KEPT_NAME, NINTH, TRADED, FILLED, FILLED_LATEST, BACK, SWAPPED, CUT_NAME, JOINED, KEPT_1, TOUCH, ENDED, CANCELED, MOVED_UP, KEYS_FULL, COLOURS, TEXTS, SEEN };
+enum { KEPT_NAME, NINTH, TRADED, FILLED, FILLED_LATEST, BACK, SWAPPED, CUT_NAME, JOINED, KEPT_1, TOUCH, ENDED, CANCELED, MOVED_UP, KEYS_FULL, COLOURS, TEXTS, GAVE_WAY, LEFT, SEEN };
 static const char *const seen_name[SEEN] = {"a name's slot kept", "a ninth controller", "player 1 traded", "a slot filled", "filled by the last press", "a device come back", "a swap", "a name cut",
-    "joined", "player 1 kept", "the screen's button", "ended", "canceled", "players moved up", "every place for keys taken", "colours", "texts"};
+    "joined", "player 1 kept", "the screen's button", "ended", "canceled", "players moved up", "every place for keys taken", "colours", "texts", "the handheld's own controls gave way", "B left a place"};
 static long seen[SEEN];
 
 static char pads[24];   // the controllers are their addresses
@@ -63,6 +64,16 @@ static void same_join(const pad_join *c, const PnPadJoin *r) {
     for (int i = 0; i < JOIN_KEYS; i++) { SAME((intptr_t)c->k[i].o, (intptr_t)r->keys[i].owner); if (c->k[i].o) { SAME(c->k[i].l, r->keys[i].l); SAME(c->k[i].r, r->keys[i].r); } }
     SAME(pad_join_count(c), pn_hz_join_count(r)); SAME(pad_join_can_end(c), pn_hz_join_can_end(r));
 }
+// What pad_join.rs does after the C's answer p to a key: B left the place `left` (-1: none), or L + R of one more controller took that of `own`. The answer then
+static int beyond_the_c(pad_join *c, const void *own, const void *o, uint64_t button, int down, int was, int left, int p) {
+    if (left > 0) { c->player[left] = NULL; pad_join_justify(c); seen[LEFT]++; return p; }
+    if (p >= 0 || was || !o || !down || (button != DM_BTN_L && button != DM_BTN_R) || c->provisional || pad_join_of(c, o) >= 0) return p;
+    int both = 0, gives = own ? pad_join_of(c, own) : -1; for (int i = 0; i < JOIN_KEYS; i++) both |= c->k[i].o == o && c->k[i].l && c->k[i].r;
+    if (!both || gives < 0) return p;
+    c->player[gives] = NULL; pad_join_justify(c); seen[GAVE_WAY]++;
+    for (p = 0; c->player[p]; p++) { }
+    c->player[p] = o; return p;
+}
 static void join(void) {
     static const uint64_t buttons[] = {DM_BTN_L, DM_BTN_R, DM_BTN_L, DM_BTN_R, DM_BTN_L, DM_BTN_R, DM_BTN_A, DM_BTN_B, 1u << 2, DM_BTN_L | DM_BTN_R, 0, 1ull << 63};
     enum { NB = sizeof buttons / sizeof *buttons };
@@ -79,21 +90,24 @@ static void join(void) {
         pad_join c; PnPadJoin r; memset(&r, 0xa5, sizeof r);
         pad_join_start(&c, &ca, none ? NULL : held, usable); pn_hz_join_start(&r, &ra, none ? NULL : held, usable); same_arg(&c.a, &r.arg); same_join(&c, &r);
         if (rnd(2)) { const void *o = rnd(4) ? c.player[0] : any(npads); pad_join_keep(&c, o); pn_hz_join_keep(&r, o); same_join(&c, &r); }
+        const void *own = rnd(2) ? any(npads) : NULL; pn_hz_join_own(&r, own);
         for (int step = 0; step < 80; step++) {
             const void *o = any(npads); int was = c.done;
             switch (rnd(40)) {
             case 0: pad_join_finish(&c); pn_hz_join_finish(&r); break;
             case 1: if (!rnd(6)) { pad_join_cancel(&c); pn_hz_join_cancel(&r); } break;
             case 2: { int first = !pad_join_first(&c, o); SAME(first, pn_hz_join_first(&r, o)); seen[TOUCH] += first; break; }
-            case 3: { int p = pad_join_of(&c, o), n = pad_join_count(&c); pad_join_gone(&c, o); pn_hz_join_gone(&r, o); seen[MOVED_UP] += p >= 0 && p < n - 1 && c.a.left_justify; break; }
+            case 3: { int p = pad_join_of(&c, o), n = pad_join_count(&c); pad_join_gone(&c, o); pn_hz_join_gone(&r, o); if (own == o) own = NULL; seen[MOVED_UP] += p >= 0 && p < n - 1 && c.a.left_justify; break; }
             default: {
                 uint64_t button = buttons[rnd(NB)]; int down = rnd(4) != 0, full = 1, keep = c.keep != NULL && c.provisional;
                 for (int i = 0; i < JOIN_KEYS; i++) full &= c.k[i].o && c.k[i].o != o;
-                int p = pad_join_key(&c, o, button, down); SAME(p, pn_hz_join_key(&r, o, button, down));
+                int left = button == DM_BTN_B && down && !was && !c.provisional ? pad_join_of(&c, o) : -1;
+                int p = beyond_the_c(&c, own, o, button, down, was, left, pad_join_key(&c, o, button, down)); SAME(p, pn_hz_join_key(&r, o, button, down));
                 seen[JOINED] += p >= 0; seen[KEPT_1] += keep && p == 1; seen[KEYS_FULL] += full && o && !was && (button == DM_BTN_L || button == DM_BTN_R); }
             }
             seen[ENDED] += !was && c.done == 1; seen[CANCELED] += !was && c.done == -1;
             SAME(pad_join_first_free(&c, o), pn_hz_join_first_free(&r, o)); same_join(&c, &r);
+            int taken = pad_join_count(&c) == c.max && !c.done && !c.provisional; SAME((intptr_t)own, (intptr_t)r.own); SAME(taken && own ? pad_join_of(&c, own) : -1, pn_hz_join_gives_way(&r));
         }
     }
 }

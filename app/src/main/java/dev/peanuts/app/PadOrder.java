@@ -51,9 +51,16 @@ final class PadOrder {
 
     static final int CHOSEN = 0, OWN = 1, CONTROLLER = 2, EXTERNAL = 3, BUILT_IN = 4, OTHER = 5;
     static final int AYN = 0x2020;   // the AYN Thor's own "Odin Controller" is a USB device that says it is external
+    static final int AYANEO = 0x4001;
 
     /** The handheld's own controls: a built-in gamepad with buttons, a stick and a vendor ID, or AYN's own (not a controller AYN's mapping service sent on) */
     static boolean own(Pad p) { return p.full && p.vendor != 0 && (!p.external || p.vendor == AYN && dev.peanuts.controllers.PadKind.aynOwn(p.name)); }
+
+    /**
+     * The handheld's own controls for the Players window, where they give their place to a controller that wants in: own(), and AYANEO's. Those are a USB device that
+     * says it is external (AYANEO Pocket FIT: "AYANEO Controller", 4001:0428), and rank as a controller everywhere else
+     */
+    static boolean builtIn(Pad p) { return own(p) || p.vendor == AYANEO && p.name.trim().toLowerCase(java.util.Locale.ROOT).startsWith("ayaneo"); }
 
     /** tv: the game is on a TV or monitor, or one is connected */
     static int rank(Pad p, String chosen, boolean tv) {

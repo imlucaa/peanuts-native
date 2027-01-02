@@ -2576,6 +2576,10 @@ typedef struct PnPadJoin {
      * The taken-over player 1 that stays at that L + R ([`pn_hz_join_keep`]), NULL: none.
      */
     const void *keep;
+    /**
+     * The handheld's own controls, which give way when every place is taken ([`pn_hz_join_own`]), NULL: none.
+     */
+    const void *own;
 } PnPadJoin;
 
 /**
@@ -4352,6 +4356,11 @@ int nxhost_input_device_added(int device,
                               const char *name,
                               int labelled);
 
+/**
+ * A device added is the handheld's own controls: on the join screen they give way to a controller that wants in.
+ */
+void nxhost_input_device_own(int device);
+
 void nxhost_input_device_removed(int device);
 
 /**
@@ -4430,7 +4439,8 @@ int android_controller_support(const struct PnJoinArg *wanted,
 
 /**
  * The screen's state as text, one line each, the fields by tabs: "open\t<min>\t<max>\t<single>\t<can end>\t<touch can join>\t<asked again>", then for each player up to the maximum
- * "<player>\t<device, -1 open, -2 the on-screen controls>\t<name>\t<colour RRGGBBAA or ->\t<the game's text>". Closed, how the last one ended: "closed\t<1 OK, -1 canceled, 0 none
+ * "<player>\t<device, -1 open, -2 the on-screen controls>\t<name>\t<colour RRGGBBAA or ->\t<the game's text>", then
+ * "change\t<1: B leaves a place, but player 1's cancels>\t<the player whose place the next controller's L + R takes, 0 nobody's>". Closed, how the last one ended: "closed\t<1 OK, -1 canceled, 0 none
  * yet>\t<players, with OK>\t<1: the on-screen controls are player 1>". The length, cut to `n` - 1.
  *
  * # Safety
@@ -5362,6 +5372,18 @@ void pn_hz_join_finish(struct PnPadJoin *join);
  */
 void pn_hz_join_keep(struct PnPadJoin *join,
                      const void *owner);
+
+/**
+ * `owner` is the handheld's own controls, joined or not; NULL for none. With every place taken they give theirs to the next controller
+ * that presses L + R.
+ */
+void pn_hz_join_own(struct PnPadJoin *join,
+                    const void *owner);
+
+/**
+ * The player whose place the next controller's L + R takes (0 is player 1), -1: nobody's.
+ */
+int32_t pn_hz_join_gives_way(const struct PnPadJoin *join);
 
 /**
  * A controller's L, R, A or B (`DM_BTN_*`) going down or up. The player a controller joined on, else -1.

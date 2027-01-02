@@ -73,6 +73,18 @@ public final class ControllersJvmTest {
         eq(s.again, false, "an older host's header: not asked again");
         eq(JoinState.parse("open\t2\t4\t0\t1\t0\t1\n1\t5\tAYN Thor\t-\t\n").again, true, "asked again in handheld mode");
 
+        // How a place changes hands: Mario Kart 8 Deluxe's 2P, a Joy-Con and the handheld's own controls, which give way (the host's last line)
+        String two = "open\t2\t2\t0\t1\t0\t0\n1\t21\tJoy-Con\t-\t\n2\t18\tAYANEO Controller\t-\t\n";
+        s = JoinState.parse(two + "change\t1\t2\n");
+        eq(s.slots.size(), 2, "the last line is no player"); eq(s.leaves, true, "B leaves"); eq(s.givesWay, 2, "player 2 gives way");
+        eq(s.how(true), "L and R together on another controller take the handheld's place. On a single Joy-Con: SL and SR. B leaves a place, player 1's cancels.", "how, the handheld gives way");
+        eq(JoinState.parse(two + "change\t1\t0\n").how(true), "Every place is taken. B leaves a place, player 1's cancels.", "how, nobody gives way");
+        eq(JoinState.parse(two + "change\t0\t0\n").how(false), "Each player presses L and R together.", "how, taken over: L and R start again");
+        eq(JoinState.parse(two).how(false), "Each player presses L and R together.", "how, a host without the line");
+        eq(JoinState.parse("open\t2\t3\t0\t1\t0\t0\n1\t21\tA\t-\t\n2\t18\tB\t-\t\n3\t-1\t\t-\t\nchange\t1\t0\n").how(false),
+                "Each player presses L and R together. B leaves a place, player 1's cancels.", "how, a place open");
+        eq(JoinState.parse("open\t1\t1\t0\t1\t0\t0\n1\t18\tA\t-\t\nchange\t1\t1\n").how(false), "L and R together on another controller take the handheld's place.", "how, one player");
+
         // How the last window ended (the host's closed line)
         eq(java.util.Arrays.toString(JoinState.ended("closed\t1\t2\t0\n")), "[1, 2, 0]", "OK with two");
         eq(java.util.Arrays.toString(JoinState.ended("closed\t1\t2\t1\n")), "[1, 2, 1]", "OK, the on-screen controls player 1");
