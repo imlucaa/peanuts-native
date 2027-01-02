@@ -47,41 +47,96 @@ static DEDUP_SAVED: AtomicU32 = AtomicU32::new(0);
 static TIER1_DONE: AtomicU32 = AtomicU32::new(0);
 static TIER1_TOTAL: AtomicU32 = AtomicU32::new(0);
 
-/// Rolling throughput window for ETA estimation.
+/// Rolling throughput window and smoothed display state for ETA estimation.
 #[derive(Default)]
 struct RateTracker {
     samples: VecDeque<(Instant, u32)>,
+    stage_start: Option<(Instant, u32)>,
+    smoothed_eta_s: Option<f64>,
+    last_display_at: Option<Instant>,
+    last_display_eta: u32,
     tier1_start: Option<Instant>,
     tier1_ready_s: Option<f64>,
 }
 
-const ETA_MIN_WINDOW: Duration = Duration::from_millis(500);
-const ETA_MAX_WINDOW: Duration = Duration::from_secs(30);
-const ETA_SAMPLE_GAP: Duration = Duration::from_millis(500);
-const ETA_MAX_SAMPLES: usize = 32;
+const ETA_WARMUP_TIME: Duration = Duration::from_secs(3);
+const ETA_MIN_WIN_ELAPSED: Duration = Duration::from_secs(5);
+const ETA_MAX_WINDOW: Duration = Duration::from_secs(60);
+const ETA_SAMPLE_GAP: Duration = Duration::from_secs(1);
+const ETA_DISPLAY_INTERVAL: Duration = Duration::from_secs(1);
+const ETA_MAX_SAMPLES: usize = 64;
+const ETA_MIN_ITEMS: u32 = 8;
+const ETA_CUM_WEIGHT: f64 = 0.65;
+const ETA_WIN_WEIGHT: f64 = 0.35;
+const ETA_EMA_ALPHA: f64 = 0.20;
+const ETA_MAX_STEP_FRAC: f64 = 0.25;
+const ETA_MIN_STEP_S: f64 = 5.0;
 
-fn compute_eta_s(remaining: u32, elapsed_ns: u64, delta_done: u32) -> u32 {
-    if remaining == 0 || delta_done == 0 || elapsed_ns < ETA_MIN_WINDOW.as_nanos() as u64 {
+fn warmup_met(total_elapsed: Duration, total_delta: u32, total: u32) -> bool {
+    if total_elapsed < ETA_WARMUP_TIME || total_delta == 0 || total == 0 {
+        return false;
+    }
+    total_delta >= ETA_MIN_ITEMS || u64::from(total_delta) * 50 >= u64::from(total)
+}
+
+fn blend_rate(total_elapsed: Duration, total_delta: u32, win_elapsed: Duration, win_delta: u32) -> f64 {
+    let total_s = total_elapsed.as_secs_f64();
+    if total_s <= 0.0 || total_delta == 0 {
+        return 0.0;
+    }
+    let cum_rate = f64::from(total_delta) / total_s;
+    if !cum_rate.is_finite() || cum_rate <= 0.0 {
+        return 0.0;
+    }
+    if win_elapsed >= ETA_MIN_WIN_ELAPSED && win_delta > 0 {
+        let win_rate = f64::from(win_delta) / win_elapsed.as_secs_f64();
+        if win_rate.is_finite() && win_rate > 0.0 {
+            return ETA_CUM_WEIGHT * cum_rate + ETA_WIN_WEIGHT * win_rate;
+        }
+    }
+    cum_rate
+}
+
+fn smooth_eta(prev: Option<f64>, raw_eta: f64) -> f64 {
+    let Some(p) = prev else {
+        return raw_eta;
+    };
+    let blended = ETA_EMA_ALPHA * raw_eta + (1.0 - ETA_EMA_ALPHA) * p;
+    let max_step = (p * ETA_MAX_STEP_FRAC).max(ETA_MIN_STEP_S);
+    blended.clamp((p - max_step).max(1.0), p + max_step)
+}
+
+fn quantize_eta_s(eta_s: f64) -> u32 {
+    if !eta_s.is_finite() || eta_s <= 0.0 {
         return 0;
     }
-    let elapsed_s = elapsed_ns as f64 / 1e9;
-    let rate = f64::from(delta_done) / elapsed_s;
-    if rate <= 0.0 || !rate.is_finite() {
-        return 0;
-    }
-    (f64::from(remaining) / rate)
-        .ceil()
-        .clamp(0.0, u32::MAX as f64) as u32
+    let v = eta_s.clamp(1.0, u32::MAX as f64);
+    let rounded = if v > 300.0 {
+        (v / 10.0).round() * 10.0
+    } else if v > 60.0 {
+        (v / 5.0).round() * 5.0
+    } else {
+        v.ceil()
+    };
+    rounded.clamp(1.0, u32::MAX as f64) as u32
 }
 
 impl RateTracker {
     fn reset_samples(&mut self, now: Instant, done: u32) {
         self.samples.clear();
         self.samples.push_back((now, done));
+        self.stage_start = Some((now, done));
+        self.smoothed_eta_s = None;
+        self.last_display_at = None;
+        self.last_display_eta = 0;
     }
 
     fn reset_all(&mut self, now: Option<Instant>) {
         self.samples.clear();
+        self.stage_start = now.map(|t| (t, 0));
+        self.smoothed_eta_s = None;
+        self.last_display_at = None;
+        self.last_display_eta = 0;
         self.tier1_start = now;
         self.tier1_ready_s = None;
         if let Some(t) = now {
@@ -92,15 +147,21 @@ impl RateTracker {
     fn eta_s(&mut self, now: Instant, done: u32, total: u32) -> u32 {
         let remaining = total.saturating_sub(done);
         if remaining == 0 || total == 0 {
+            self.last_display_eta = 0;
             return 0;
         }
-        let should_push = self.samples.back().is_none_or(|(t, last)| {
-            now.saturating_duration_since(*t) >= ETA_SAMPLE_GAP && done >= *last
-        });
+        if self.samples.back().is_some_and(|(_, last)| done < *last) {
+            self.reset_samples(now, done);
+            return 0;
+        }
+        if self.stage_start.is_none() {
+            self.stage_start = Some((now, done));
+        }
+        let should_push = self
+            .samples
+            .back()
+            .is_none_or(|(t, _)| now.saturating_duration_since(*t) >= ETA_SAMPLE_GAP);
         if should_push {
-            if self.samples.back().is_some_and(|(_, last)| done < *last) {
-                self.samples.clear();
-            }
             self.samples.push_back((now, done));
             while self.samples.len() > ETA_MAX_SAMPLES {
                 self.samples.pop_front();
@@ -114,11 +175,34 @@ impl RateTracker {
         {
             self.samples.pop_front();
         }
-        let Some(&(oldest_t, oldest_done)) = self.samples.front() else {
+        let Some((start_t, start_done)) = self.stage_start else {
             return 0;
         };
-        let elapsed_ns = now.saturating_duration_since(oldest_t).as_nanos() as u64;
-        compute_eta_s(remaining, elapsed_ns, done.saturating_sub(oldest_done))
+        let total_elapsed = now.saturating_duration_since(start_t);
+        let total_delta = done.saturating_sub(start_done);
+        if !warmup_met(total_elapsed, total_delta, total) {
+            return 0;
+        }
+        if self
+            .last_display_at
+            .is_some_and(|t| now.saturating_duration_since(t) < ETA_DISPLAY_INTERVAL)
+        {
+            return self.last_display_eta;
+        }
+        let (oldest_t, oldest_done) = self.samples.front().copied().unwrap_or((start_t, start_done));
+        let win_elapsed = now.saturating_duration_since(oldest_t);
+        let win_delta = done.saturating_sub(oldest_done);
+        let rate = blend_rate(total_elapsed, total_delta, win_elapsed, win_delta);
+        if rate <= 0.0 || !rate.is_finite() {
+            return self.last_display_eta;
+        }
+        let raw_eta = (f64::from(remaining) / rate).clamp(1.0, u32::MAX as f64);
+        let smoothed = smooth_eta(self.smoothed_eta_s, raw_eta);
+        let display = quantize_eta_s(smoothed);
+        self.smoothed_eta_s = Some(smoothed);
+        self.last_display_at = Some(now);
+        self.last_display_eta = display;
+        display
     }
 
     fn mark_ready(&mut self, now: Instant) -> f64 {
@@ -135,6 +219,10 @@ impl RateTracker {
 
 static RATE: Mutex<RateTracker> = Mutex::new(RateTracker {
     samples: VecDeque::new(),
+    stage_start: None,
+    smoothed_eta_s: None,
+    last_display_at: None,
+    last_display_eta: 0,
     tier1_start: None,
     tier1_ready_s: None,
 });
@@ -588,29 +676,107 @@ mod tests {
     }
 
     #[test]
-    fn eta_math_handles_zero_and_steady_rates() {
-        assert_eq!(compute_eta_s(100, 0, 0), 0);
-        assert_eq!(compute_eta_s(100, 400_000_000, 10), 0, "window too short");
-        assert_eq!(compute_eta_s(0, 2_000_000_000, 10), 0, "nothing remaining");
-        assert_eq!(compute_eta_s(100, 2_000_000_000, 0), 0, "no progress");
-        // 10 items in 2 s => 5 items/s; 100 remaining => 20 s
-        assert_eq!(compute_eta_s(100, 2_000_000_000, 10), 20);
-        // Ceiling rounds up partial seconds
-        assert_eq!(compute_eta_s(11, 2_000_000_000, 10), 3);
-    }
+    fn eta_warmup_quantize_and_steady_rate() {
+        assert!(!warmup_met(Duration::from_secs(2), 50, 100), "under 3s");
+        assert!(!warmup_met(Duration::from_secs(4), 0, 1000), "zero items");
+        assert!(!warmup_met(Duration::from_secs(4), 5, 1000), "under 8 and 2%");
+        assert!(warmup_met(Duration::from_secs(4), 8, 1000), "8 items ok");
+        assert!(warmup_met(Duration::from_secs(4), 2, 100), "2% ok");
 
-    #[test]
-    fn rate_tracker_reports_rolling_eta_and_ready_elapsed() {
+        assert_eq!(quantize_eta_s(0.0), 0);
+        assert_eq!(quantize_eta_s(18.2), 19);
+        assert_eq!(quantize_eta_s(62.0), 60);
+        assert_eq!(quantize_eta_s(63.0), 65);
+        assert_eq!(quantize_eta_s(304.0), 300);
+        assert_eq!(quantize_eta_s(306.0), 310);
+
         let t0 = Instant::now();
         let mut tracker = RateTracker::default();
         tracker.reset_all(Some(t0));
-        assert_eq!(tracker.eta_s(t0 + Duration::from_millis(200), 5, 100), 0);
-        assert_eq!(tracker.eta_s(t0 + Duration::from_secs(2), 10, 100), 18);
-        assert_eq!(tracker.eta_s(t0 + Duration::from_secs(2), 100, 100), 0);
+        assert_eq!(tracker.eta_s(t0 + Duration::from_secs(2), 20, 200), 0);
+        // 20 items in 4s => 5 items/s; 180 remaining => 36s
+        assert_eq!(tracker.eta_s(t0 + Duration::from_secs(4), 20, 200), 36);
+        // Polls within the 1s display interval stay throttled.
+        assert_eq!(tracker.eta_s(t0 + Duration::from_millis(4500), 40, 200), 36);
+        assert_eq!(tracker.eta_s(t0 + Duration::from_secs(4), 200, 200), 0);
         let first = tracker.mark_ready(t0 + Duration::from_secs(5));
         assert!((first - 5.0).abs() < 1e-6);
         let second = tracker.mark_ready(t0 + Duration::from_secs(12));
         assert!((second - 5.0).abs() < 1e-6, "ready timestamp is sticky");
+    }
+
+    #[test]
+    fn eta_survives_15s_stall_without_vanishing_or_spiking() {
+        let t0 = Instant::now();
+        let mut tracker = RateTracker::default();
+        tracker.reset_all(Some(t0));
+        let total = 1000u32;
+        let mut last = 0u32;
+        // Steady 10 items/s for 20s => done = 200, remaining = 800, eta ~ 80s.
+        for s in 1..=20u64 {
+            last = tracker.eta_s(t0 + Duration::from_secs(s), (s * 10) as u32, total);
+        }
+        assert!((75..=85).contains(&last), "steady eta was {last}");
+        // Direct check that a zero-progress rolling window falls back to cumulative rate.
+        let fb = blend_rate(Duration::from_secs(25), 200, Duration::from_secs(10), 0);
+        assert!((fb - 8.0).abs() < 1e-9, "fallback rate was {fb}");
+        // 15s stall / shard flush with zero progress.
+        let mut max_during_stall = last;
+        for s in 21..=35u64 {
+            let e = tracker.eta_s(t0 + Duration::from_secs(s), 200, total);
+            assert!(e > 0, "eta must not vanish at t={s}s");
+            if e > max_during_stall {
+                max_during_stall = e;
+            }
+        }
+        assert!(
+            max_during_stall <= last * 2,
+            "stall spiked eta from {last}s to {max_during_stall}s"
+        );
+    }
+
+    #[test]
+    fn eta_smooths_dedup_burst_without_collapsing() {
+        let t0 = Instant::now();
+        let mut tracker = RateTracker::default();
+        tracker.reset_all(Some(t0));
+        let total = 1000u32;
+        let mut before = 0u32;
+        for s in 1..=20u64 {
+            before = tracker.eta_s(t0 + Duration::from_secs(s), (s * 10) as u32, total);
+        }
+        assert!((75..=85).contains(&before), "steady eta was {before}");
+        // Sudden burst of 200 dedup skips in 1 second.
+        let after = tracker.eta_s(t0 + Duration::from_secs(21), 400, total);
+        assert!(
+            (55..before).contains(&after),
+            "burst collapsed or failed to adjust eta: before={before} after={after}"
+        );
+    }
+
+    #[test]
+    fn phase_reset_clears_eta_and_smoothing_state() {
+        let t0 = Instant::now();
+        let mut tracker = RateTracker::default();
+        tracker.reset_all(Some(t0));
+        for s in 1..=10u64 {
+            let _ = tracker.eta_s(t0 + Duration::from_secs(s), (s * 10) as u32, 200);
+        }
+        assert!(tracker.smoothed_eta_s.is_some());
+        assert!(tracker.last_display_eta > 0);
+        let ready = tracker.mark_ready(t0 + Duration::from_secs(10));
+        assert!((ready - 10.0).abs() < 1e-6);
+
+        // Phase 1 -> Phase 2 reset clears samples, stage_start, smoothing, and display state.
+        let t2 = t0 + Duration::from_secs(11);
+        tracker.reset_samples(t2, 0);
+        assert_eq!(tracker.samples.len(), 1);
+        assert_eq!(tracker.stage_start, Some((t2, 0)));
+        assert!(tracker.smoothed_eta_s.is_none());
+        assert!(tracker.last_display_at.is_none());
+        assert_eq!(tracker.last_display_eta, 0);
+        assert_eq!(tracker.tier1_ready_s, Some(ready));
+        assert_eq!(tracker.eta_s(t2 + Duration::from_secs(1), 5, 500), 0);
     }
 
     #[test]
