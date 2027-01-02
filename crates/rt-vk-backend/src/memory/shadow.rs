@@ -886,7 +886,14 @@ impl Sync<'_> {
                 let dirty = unsafe { dirty::mask_since_span(s.span, from, len, stamp) };
                 let pre = self.filter_equal_pages(s, c, active & dirty & !missing);
                 if pre != 0 {
+                    let old_prot_mask = s.chunks[c].prot_mask;
                     s.chunks[c].promote_hot();
+                    // Release any remaining protected pages in this chunk so the hot chunk does
+                    // not take spurious write faults after tracking stops.
+                    if old_prot_mask != 0 {
+                        let (rel_at, rel_len) = prot_mask_span(s.lo, s.hi, c, old_prot_mask);
+                        dirty::pn_mem_dirty_before_write(without_provenance_mut(rel_at), rel_len);
+                    }
                     self.stats.protect_skipped_hot += 1;
                     self.protect_chunks
                         .push((c, ProtectKind::CopyOnly, new, active, active, 0));

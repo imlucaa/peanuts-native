@@ -1402,3 +1402,38 @@ fn adjacent_active_chunks_coalesce_into_one_protect_call_without_gap() {
         "chunk 1 keeps leading edge toward chunk 0"
     );
 }
+
+#[test]
+fn hot_fast_promotion_releases_remaining_protected_pages() {
+    let m = Memory::new_coherent_cached();
+    m.track();
+    let p = page();
+    // Read two pages so page 1 stays protected while page 0 drives promotion.
+    super::read(m.at(0), 2 * p as u64);
+    assert_eq!(next().0, 2 * pages_of(), "initial sync");
+
+    for value in 1..HOT_AFTER {
+        m.write(0, value as u8);
+        assert_eq!(next().0, pages_of());
+    }
+
+    let before = stats();
+    let mp_before = dirty::mp_split_stats();
+    m.write(0, 0xaa);
+    let _ = next();
+    let after = stats();
+    let mp_after = dirty::mp_split_stats();
+
+    assert_eq!(after.hot_chunks, 1);
+    assert_eq!(after.protect_skipped_hot - before.protect_skipped_hot, 1);
+    assert_eq!(mp_after.ro_calls, mp_before.ro_calls);
+
+    // Writing the untouched sibling page after fast-path promotion must not fault or call mprotect(RW).
+    let rw_before = dirty::mp_split_stats().rw_calls;
+    m.write(1, 0xbb);
+    let rw_after = dirty::mp_split_stats().rw_calls;
+    assert_eq!(
+        rw_after, rw_before,
+        "untouched page in fast-promoted hot chunk must already be writable"
+    );
+}
