@@ -1,4 +1,4 @@
-// The CTGP Deluxe mod library (libpn_mod_ctgp.so): Mario Kart 8 Deluxe 4.0.1's extra cups (mk8_cups.c) and race HUD additions (src/hud.rs), behind the
+// The CTGP Deluxe mod library (libpn_mod_ctgp.so): Mario Kart 8 Deluxe 4.0.1's extra cups (src/cups.rs) and race HUD additions (src/hud.rs), behind the
 // observation gates of that game's patches.py. The host opens it only when the loaded modules name one of its gates (engine/host/hle_mod.c); it reaches the host
 // only through the table dm_mod_init is given (engine/host/dm_mod.h).
 #pragma once

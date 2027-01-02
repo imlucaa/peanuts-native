@@ -1,0 +1,17 @@
+kind	name	function	commit	fate	where	test	why
+function	P			gone			replaced by engine/mods/ctgp/src/cups/tests.rs::site
+function	forget_run			gone			replaced by engine/mods/ctgp/src/cups/tests.rs::two_cups
+function	is			gone			replaced by engine/mods/ctgp/src/cups/tests.rs::redirect
+function	main			gone			replaced by engine/mods/ctgp/src/cups/tests.rs::the_hosts_hooks
+function	page_button			gone			replaced by engine/mods/ctgp/src/cups/tests.rs::button_cup
+function	page_turn			gone			replaced by engine/mods/ctgp/src/cups/tests.rs::turn
+function	race			gone			replaced by engine/mods/ctgp/src/cups/tests.rs::race
+function	reg_frame			gone			replaced by engine/mods/ctgp/src/cups/tests.rs::gate
+function	t16			gone			replaced by engine/mods/ctgp/src/cups/tests.rs::songs_are_in_the_games_language
+function	test_gates			gone			replaced by engine/mods/ctgp/src/cups/tests.rs::cup_and_map_entries and the tests after it
+function	test_music			gone			replaced by engine/mods/ctgp/src/cups/tests.rs::a_course_stream_is_the_extra_tracks_own
+function	test_music_switch			gone			replaced by engine/mods/ctgp/src/cups/tests.rs::the_races_music_switches_to_its_second_version_and_back
+function	test_parse			gone			replaced by engine/mods/ctgp/src/cups/tests.rs::a_table_becomes_the_games_entries and the two after it
+function	test_records_file			gone			replaced by engine/mods/ctgp/src/cups/tests.rs::a_ghost_is_kept_in_the_save_and_its_record_made_of_it and the tests after it
+function	test_save			gone			replaced by engine/mods/ctgp/src/cups/tests.rs::Save
+function	test_songs			gone			replaced by engine/mods/ctgp/src/cups/tests.rs::songs_are_in_the_games_language

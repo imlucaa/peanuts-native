@@ -1,4 +1,4 @@
-"""CTGP Deluxe's extra cups in Mario Kart 8 Deluxe 4.0.1 and local wireless (engine/mods/ctgp/mk8_cups.c pages(), GitHub issue #2546).
+"""CTGP Deluxe's extra cups in Mario Kart 8 Deluxe 4.0.1 and local wireless (engine/mods/ctgp/src/cups.rs pages(), GitHub issue #2546).
 
 The library leaves the extra cups' pages out while a console without the same mods may join: it has no track 123. Since 0.2.0 every plain start of a
 game with Play together carries DM_COOP=auto (Peanuts Local's ready start), so "DM_COOP is set" no longer says that, and the pages were gone in every
@@ -21,7 +21,8 @@ CTGP = ROOT / 'engine/mods/ctgp'
 READS = ROOT / 'crates/rt-config/src/env_store.rs'
 ARMED_START = ROOT / 'app/src/main/java/dev/peanuts/local/ArmedStart.java'
 CC = shutil.which('clang') or shutil.which('cc')
-POSIX = os.name == 'posix'   # the library's tests use pthread and setenv
+CARGO = shutil.which('cargo')
+POSIX = os.name == 'posix'   # the harness uses setenv
 
 
 def host_reading(src):
@@ -37,16 +38,16 @@ class HostReading(unittest.TestCase):
     def test_found(self):
         off, mods = host_reading(READS.read_text(encoding='utf-8'))
         self.assertTrue(off and mods, 'env_store.rs no longer reads DM_COOP in coop or DM_COOP_MODS in coop_mods as this test expects: '
-                                      'make engine/mods/ctgp/mk8_cups.c pages() read them the same way, then update host_reading()')
+                                      'make engine/mods/ctgp/src/cups.rs pages() read them the same way, then update host_reading()')
 
 
-@unittest.skipUnless(POSIX and CC and shutil.which('make'), 'a C compiler and make on Linux or macOS required')
+@unittest.skipUnless(POSIX and CC and CARGO and shutil.which('make'), 'a C compiler, cargo and make on Linux or macOS required')
 class Library(unittest.TestCase):
     def test_unit_tests(self):
         with tempfile.TemporaryDirectory(prefix='ctgp-tests-') as td:
-            r = subprocess.run(['make', '-s', '-C', str(CTGP / 'tests'), f'B={td}', f'CLANG={CC}', 'run'], capture_output=True, text=True)
+            r = subprocess.run(['make', '-s', '-C', str(CTGP / 'tests'), f'B={td}', f'CARGO={CARGO}', 'run'], capture_output=True, text=True)
         self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
-        self.assertIn('t_mk8_cups: ok', r.stdout)
+        self.assertIn('test result: ok', r.stdout)
 
     def test_pages_follow_the_host(self):
         off, mods = host_reading(READS.read_text(encoding='utf-8'))
@@ -56,14 +57,24 @@ class Library(unittest.TestCase):
         values = ['NULL', '""', '"0000000000000000"', '"5f1d3c2b9a8e7d60"', '"5F1D3C2B9A8E7D60"', '"5f1d3c2b9a8e7d6"', '"5f1d3c2b9a8e7d6g"',
                   '"unreadable"', '"ffffffffffffffff"']
         harness = f'''#include "{(CTGP / 'tests/t_host.h').as_posix()}"
-#include "{(CTGP / 'mk8_cups.c').as_posix()}"
+enum {{ K_CTOR = 0, K_PAGE = 8, K_PAGE2 = 9, GATE_SP = 792 / 8 }};
 static int host_off(const char *e) {{ return {off}; }}
 static uint64_t host_mods(const char *e) {{ return {mods}; }}
+/* pages() as the cup select sees it: R on the first page, then the state the screen goes to (5: back to the first page, as the game has it) */
+static uint8_t screen[0x5b0];
+static int pages(void) {{
+    uint64_t r[100] = {{0}}; r[GATE_SP] = (uint64_t)(uintptr_t)screen; r[20] = 1u << 12;
+    g_gate(r, K_PAGE2 | 1 << 4); g_gate(r, K_PAGE); r[19] = (uint64_t)(uintptr_t)screen; g_gate(r, K_PAGE | 2 << 4);
+    return r[1] != 5;
+}}
 static void put(const char *k, const char *v) {{ if (v) setenv(k, v, 1); else unsetenv(k); }}
 int main(void) {{
     const char *coop[] = {{{", ".join(coop)}}}, *values[] = {{{", ".join(values)}}};
     int bad = 0;
-    g.ncups = 1;   /* a cups table: the pages exist */
+    mk8_cups_attach();
+    if (pages()) {{ puts("no cups table: no pages"); bad = 1; }}
+    uint64_t ctor[100] = {{0}}; static uint8_t names[0xed7660]; t_main = names;
+    setenv("DM_ROMFS_OVERLAY", ".", 1); g_gate(ctor, K_CTOR);   /* a cups table: the pages exist */
     for (size_t i = 0; i < sizeof coop / sizeof *coop; i++)
         for (size_t j = 0; j < sizeof values / sizeof *values; j++) {{
             put("DM_COOP", coop[i]); put("DM_COOP_MODS", values[j]);
@@ -71,27 +82,29 @@ int main(void) {{
             if (pages() != want) {{ printf("DM_COOP=%s DM_COOP_MODS=%s: pages %d, the host's reading says %d\\n", coop[i] ? coop[i] : "(unset)",
                                          values[j] ? values[j] : "(unset)", pages(), want); bad = 1; }}
         }}
-    g.ncups = 0; put("DM_COOP", NULL); put("DM_COOP_MODS", NULL);
-    if (pages()) {{ puts("no cups table: no pages"); bad = 1; }}
     return bad;
 }}
 '''
         with tempfile.TemporaryDirectory(prefix='ctgp-pages-') as td:
             src, exe = Path(td) / 'pages.c', Path(td) / 'pages'
             src.write_text(harness, encoding='utf-8')
+            (Path(td) / 'Peanuts').mkdir()
+            (Path(td) / 'Peanuts/cups.tsv').write_text('cup\t1\tBoo\tA\tA\tA\tA\ntrack\tA\t1\t-\tX\n', encoding='utf-8')
+            subprocess.run([CARGO, 'build', '--release', '--locked', '--quiet', '--manifest-path', str(CTGP / 'Cargo.toml'), '--target-dir', td],
+                           cwd=ROOT / 'crates', check=True)
             subprocess.run([CC, '-O1', '-Wall', '-Wno-unused-function', '-D_GNU_SOURCE', f'-I{(ROOT / "engine/host").as_posix()}',
                             '-include', (ROOT / 'engine/include/pn_rt_env.h').as_posix(), '-o', str(exe), str(src),
-                            '-lpthread'], check=True)
-            r = subprocess.run([str(exe)], capture_output=True, text=True)
-        self.assertEqual(r.returncode, 0, 'mk8_cups.c pages() and the host read local wireless differently:\n' + r.stdout)
+                            str(CTGP / 'mk8_cups.c'), str(Path(td) / 'release/libmod_ctgp.a'), '-lpthread', '-ldl', '-lm'], check=True)
+            r = subprocess.run([str(exe)], cwd=td, capture_output=True, text=True)
+        self.assertEqual(r.returncode, 0, 'cups.rs pages() and the host read local wireless differently:\n' + r.stdout)
 
 
 class Launcher(unittest.TestCase):
     def test_ready_start_lines(self):
         # the two lines pages() reads, written by every Peanuts Local start (ArmedStart.lines; test_local_start.py checks the lines themselves)
         src = ARMED_START.read_text(encoding='utf-8')
-        self.assertIn('"DM_COOP=auto"', src, 'a Local start no longer writes DM_COOP=auto: check engine/mods/ctgp/mk8_cups.c pages()')
-        self.assertIn('DM_COOP_MODS', src, 'a Local start no longer writes DM_COOP_MODS: CTGP extra cups (mk8_cups.c pages()) would be gone again')
+        self.assertIn('"DM_COOP=auto"', src, 'a Local start no longer writes DM_COOP=auto: check engine/mods/ctgp/src/cups.rs pages()')
+        self.assertIn('DM_COOP_MODS', src, 'a Local start no longer writes DM_COOP_MODS: CTGP extra cups (cups.rs pages()) would be gone again')
 
 
 if __name__ == '__main__':

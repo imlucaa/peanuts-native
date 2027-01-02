@@ -2,11 +2,11 @@
 //! The gate against synthetic parts, stacks, managers and a race. Every test has a thread of its own
 //! and so its own [`THREAD`] and [`FAKE`]; [`fresh`] clears what the library shares between threads.
 
-use std::ffi::{CStr, c_char, c_int};
+use std::ptr;
 use std::sync::{LazyLock, MutexGuard, PoisonError};
 
 use super::*;
-use crate::host::Host;
+use crate::gate::REGS;
 
 const FIND: i32 = 0;
 const SPEED: i32 = 1;
@@ -21,16 +21,14 @@ const RENAME: i32 = 9;
 const TROPHY: i32 = 10;
 const TROPHY_BLOCK: i32 = 11;
 
-/// What the host and mk8_cups.c answer.
+/// What the clock and src/cups.rs answer.
 #[derive(Clone, Copy, Default)]
 struct Fake {
-    main: u64,
-    buttons: u64,
     seconds: u64,
     menu_line: bool,
     second_version: bool,
     serial: u32,
-    version: c_int,
+    switched: bool,
     song: bool,
     last_lap_song: bool,
 }
@@ -42,86 +40,58 @@ fn set(change: impl FnOnce(&mut Fake)) {
     FAKE.set(fake);
 }
 
+fn set_main(base: u64) {
+    host::tests::FAKE.with(|f| *f.main.borrow_mut() = base..base + 16);
+}
+
 static START: LazyLock<Instant> = LazyLock::new(Instant::now);
 pub fn now() -> Instant {
     *START + Duration::from_secs(FAKE.get().seconds)
 }
 
-pub fn host() -> &'static Host {
-    #[cfg_attr(windows, link(name = "legacy_stdio_definitions"))]
-    unsafe extern "C" {
-        fn printf(format: *const c_char, ...);
-    }
-    unsafe extern "C" fn module_base(name: *const c_char, _: *mut u64) -> *mut u8 {
-        assert_eq!(unsafe { CStr::from_ptr(name) }, c"main");
-        FAKE.get().main as *mut u8
-    }
-    unsafe extern "C" fn guest_x18() -> u64 {
-        0
-    }
-    unsafe extern "C" fn pad_raw(_: *mut u32, buttons: *mut u64, _: *mut i32) {
-        unsafe { *buttons = FAKE.get().buttons };
-    }
-    static HOST: Host = Host {
-        abi: 1,
-        size: size_of::<Host>() as u32,
-        log: printf,
-        module_base,
-        guest_x18,
-        pad_raw,
-    };
-    &HOST
-}
-
-/// mk8_cups.c as the gate sees it: an extra track is 123 or more, an extra cup 25 or more.
+/// src/cups.rs as the gate sees it: an extra track is 123 or more, an extra cup 25 or more.
 pub mod cups {
-    use super::{FAKE, Line, c_char, c_int};
+    use super::{CStr, FAKE};
+    pub use crate::cups::{Line, SONG_LEN};
 
-    pub unsafe fn mk8_cups_menu_text(pane: *mut *const c_char, label: *mut u32) -> c_int {
-        if FAKE.get().menu_line {
-            unsafe { (*pane, *label) = (c"T_PortBy_00".as_ptr(), 12600) };
-        }
-        FAKE.get().menu_line.into()
+    pub fn menu_text() -> Option<(&'static CStr, u32)> {
+        FAKE.get().menu_line.then_some((c"T_PortBy_00", 12600))
     }
-    pub fn mk8_cups_sound_row(id: c_int) -> c_int {
+    pub fn sound_row(id: i32) -> i32 {
         if id >= 123 { 40 } else { id }
     }
-    pub fn mk8_cups_trophy_cup(cup: c_int) -> c_int {
+    pub fn trophy_cup(cup: i32) -> i32 {
         if cup >= 25 { cup - 25 } else { cup }
     }
-    pub unsafe fn mk8_cups_trophy_block(block: u64, cup: c_int) -> u64 {
+    pub unsafe fn trophy_block(block: u64, cup: i32) -> u64 {
         if cup >= 25 {
             0x7000 + cup as u64
         } else {
             block
         }
     }
-    pub unsafe fn mk8_cups_music_switch(playing: *const c_char) -> c_int {
-        (FAKE.get().second_version && !playing.is_null()).into()
+    pub fn music_switch(_: &CStr) -> bool {
+        FAKE.get().second_version
     }
-    pub unsafe fn mk8_cups_song(
-        playing: *const c_char,
-        own: c_int,
-        title: *mut Line,
-        author: *mut Line,
-    ) -> c_int {
+    pub fn song(_: &CStr, own: bool) -> Option<(Line, Line)> {
         let fake = FAKE.get();
-        if playing.is_null() || !fake.song || own != 0 && !fake.last_lap_song {
-            return 0;
-        }
-        let name = if own != 0 {
-            b'L'
-        } else {
-            b"AB"[fake.version as usize]
+        let name = match fake.switched {
+            _ if own => b'L',
+            false => b'A',
+            true => b'B',
         };
-        unsafe { ((*title)[0], (*author)[0]) = (name.into(), b'C'.into()) };
-        1
+        let line = |c: u8| {
+            let mut line = [0; SONG_LEN];
+            line[0] = c.into();
+            line
+        };
+        (fake.song && (!own || fake.last_lap_song)).then(|| (line(name), line(b'C')))
     }
-    pub fn mk8_cups_race_serial() -> u32 {
+    pub fn race_serial() -> u32 {
         FAKE.get().serial
     }
-    pub fn mk8_cups_music_version() -> c_int {
-        FAKE.get().version
+    pub fn music_is_second() -> bool {
+        FAKE.get().switched
     }
 }
 
@@ -287,7 +257,7 @@ impl Race {
         r.holder[4] = at(&r.at_8);
         r.chain[0] = at(&r.holder);
         r.root = at(&r.chain);
-        set(|f| f.main = at(&r.root) - 0x12fb388);
+        set_main(at(&r.root) - 0x12fb388);
         r.go(0.0);
         r
     }
@@ -325,7 +295,7 @@ fn the_speed_shows_when_it_changes() {
     race.go(7.0);
     part[0xd0 / 8] = u64::from(PLAYER) << 24;
     shows(&part, "７０");
-    set(|f| f.main = 0); // no main module
+    set_main(0); // no main module
     shows(&part, "０");
 }
 
@@ -363,7 +333,7 @@ impl Controller {
     /// An update with D-pad down held or not: where in the manager the music to play is, None when
     /// the play gets a muted manager.
     fn update(&self, down: bool) -> Option<u64> {
-        set(|f| f.buttons = if down { 1 << 15 } else { 1 << 14 });
+        host::tests::FAKE.with(|f| f.buttons.set(if down { 1 << 15 } else { 1 << 14 }));
         gate(MUSIC_BEGIN, &[(0, self.controller.as_ptr() as u64)]);
         let regs = gate(MUSIC_END, &[(2, 9)]);
         assert_eq!(regs[2], 0);
@@ -450,13 +420,13 @@ fn a_song_shows_for_six_seconds_when_it_starts_or_changes() {
     set(|f| f.seconds += 1);
     shows("", "");
     nothing_new();
-    set(|f| f.version = 1); // switched
+    set(|f| f.switched = true); // switched
     c.update(false);
     shows("B", "C");
     c.playing(LAST_SOUND); // the last lap's music is the same song
     c.update(false);
     nothing_new();
-    set(|f| (f.last_lap_song, f.serial, f.version) = (true, 3, 0));
+    set(|f| (f.last_lap_song, f.serial, f.switched) = (true, 3, false));
     c.playing(LAPS_SOUND);
     c.update(false);
     shows("A", "C");

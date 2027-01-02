@@ -7,10 +7,10 @@ serves and the library lists that gate (`crates/rt-horizon/src/mods.rs`, `engine
 
 | Folder | What it is |
 |---|---|
-| `ctgp/` | Mario Kart 8 Deluxe's CTGP-DX mod: the extra cups' pages (`mk8_cups.c`) and the HUD (`src/hud.rs`), with its tests |
+| `ctgp/` | Mario Kart 8 Deluxe's CTGP-DX mod: the extra cups (`src/cups.rs`) and the HUD (`src/hud.rs`), with its tests |
 | `dbfz/` | Dragon Ball FighterZ at the picture's shape (`dbfz_aspect.c`), behind the gate of the game's `patches.tsv`, with its tests |
 | `<name>/src/`, `Cargo.toml` | the library's Rust, the crate `mod-<name>`: a static library its C is linked with. A workspace of its own, without dependencies, so nothing of `crates/` gets in |
-| `<name>/tests/` | each library's C unit tests and their `Makefile`; they need no game profile and no host |
+| `<name>/tests/` | each library's unit tests and their `Makefile`; they need no game profile and no host |
 
 ## When you touch it
 

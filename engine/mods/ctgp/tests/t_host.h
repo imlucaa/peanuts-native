@@ -1,5 +1,5 @@
-// The host's table for the CTGP mod library's tests (engine/host/dm_mod.h): a main module of the test's (t_main, none by default), the guest's x18 (t_x18),
-// player 1's buttons (t_buttons), the process's environment (pn_env_get, pn_rt_env.h from the Makefile's -include), no add-on content; the gate a file registers lands in g_gate and its hooks in t_hooks
+// The host's table for the CTGP mod library in tests/test_ctgp_cups_local.py (engine/host/dm_mod.h): a main module of the test's (t_main, none by default), the guest's x18 (t_x18),
+// player 1's buttons (t_buttons), the process's environment (pn_env_get, pn_rt_env.h from the test's -include), no add-on content; the gate a file registers lands in g_gate and its hooks in t_hooks
 #include "../ctgp.h"
 #include <stdarg.h>
 static uint8_t *t_main; static void *t_x18; static uint64_t t_buttons;

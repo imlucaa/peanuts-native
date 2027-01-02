@@ -8,56 +8,16 @@
 
 use std::cell::Cell;
 use std::ffi::{CStr, c_char, c_int};
-use std::ptr;
 use std::sync::Mutex;
 use std::time::{Duration, Instant};
 
-use crate::host;
-
-// The gate's frame: x0 to x30, then these.
-const NZCV: usize = 768 / 8;
-const GATE_SP: usize = 792 / 8; // the guest's sp, less 16
-const REGS: usize = GATE_SP + 1;
-type Regs = [u64; REGS];
-const Z: u64 = 1 << 30;
-
-const SONG_LEN: usize = 64;
-type Line = [u16; SONG_LEN];
-
-/// mk8_cups.c, which has the mod's tables.
 #[cfg(not(test))]
-mod cups {
-    use super::{Line, c_char, c_int};
-    unsafe extern "C" {
-        pub fn mk8_cups_menu_text(pane: *mut *const c_char, label: *mut u32) -> c_int;
-        pub safe fn mk8_cups_sound_row(id: c_int) -> c_int;
-        pub safe fn mk8_cups_trophy_cup(cup: c_int) -> c_int;
-        pub fn mk8_cups_trophy_block(block: u64, cup: c_int) -> u64;
-        pub fn mk8_cups_music_switch(playing: *const c_char) -> c_int;
-        pub fn mk8_cups_song(
-            playing: *const c_char,
-            own: c_int,
-            title: *mut Line,
-            author: *mut Line,
-        ) -> c_int;
-        pub safe fn mk8_cups_race_serial() -> u32;
-        pub safe fn mk8_cups_music_version() -> c_int;
-    }
-}
+use crate::cups;
+use crate::gate::{GATE_SP, NZCV, Regs, Z, rd};
+use crate::host;
+use cups::{Line, SONG_LEN};
 #[cfg(test)]
 use tests::cups;
-
-/// The word at a guest address; 0 for none or a misaligned one.
-///
-/// # Safety
-/// An aligned `at` other than 0 is mapped.
-unsafe fn rd(at: u64) -> u64 {
-    if at == 0 || at % 8 != 0 {
-        return 0;
-    }
-    // SAFETY: the caller's.
-    unsafe { *(at as *const u64) }
-}
 
 /// What a guest thread does between two gates of one set-up or update.
 #[derive(Default)]
@@ -200,7 +160,7 @@ fn digits(v: i32) -> [u16; 4] {
 /// # Safety
 /// The guest's main module is the 4.0.1 these places are of.
 unsafe fn racer_speed(racer: u8) -> f32 {
-    let base = host::main_base();
+    let base = host::main().start;
     if base == 0 || racer >= 12 {
         return -1.0;
     }
@@ -326,7 +286,7 @@ struct Music {
     manager: u64,
     music: u64,
     /// The race, the version and whether the last lap's music played when the song was looked at last.
-    seen: (u32, c_int, bool),
+    seen: (u32, bool, bool),
 }
 /// The music controllers' updates run on one thread.
 static MUSIC: Mutex<Music> = Mutex::new(Music::new());
@@ -338,29 +298,20 @@ impl Music {
             next: 0,
             manager: 0,
             music: 0,
-            seen: (0, 0, false),
+            seen: (0, false, false),
         }
     }
 
     /// Shows the song when the music is another race's, another version, or a last lap's own song.
-    ///
-    /// # Safety
-    /// `playing` is null or a C string.
-    unsafe fn update_song(&mut self, playing: *const c_char, last_lap: bool) {
-        let seen = (
-            cups::mk8_cups_race_serial(),
-            cups::mk8_cups_music_version(),
-            last_lap,
-        );
+    fn update_song(&mut self, playing: &CStr, last_lap: bool) {
+        let seen = (cups::race_serial(), cups::music_is_second(), last_lap);
         if seen == self.seen {
             return;
         }
         // only the last lap began: its song shows when it has one of its own
         let own = (seen.0, seen.1) == (self.seen.0, self.seen.1);
         self.seen = seen;
-        let (mut title, mut author) = ([0; SONG_LEN], [0; SONG_LEN]);
-        // SAFETY: the caller's string and two lines to fill.
-        if unsafe { cups::mk8_cups_song(playing, own.into(), &mut title, &mut author) } != 0 {
+        if let Some((title, author)) = cups::song(playing, own) {
             HUD.lock().unwrap().show_song(title, author);
         }
     }
@@ -396,12 +347,15 @@ impl Music {
                 s if s == rd(last + MUSIC_SOUND) => (last, laps),
                 _ => return None, // no race music: the start, the goal
             };
-            let playing = rd(manager + MGR_MUSIC + MUSIC_NAME) as *const c_char;
+            let playing = match rd(manager + MGR_MUSIC + MUSIC_NAME) {
+                0 => c"",
+                name => CStr::from_ptr(name as *const c_char),
+            };
             self.update_song(playing, own == last);
             if !press
                 || rd(other + MUSIC_ARCHIVE) == 0
                 || rd(other + MUSIC_SOUND) == 0
-                || cups::mk8_cups_music_switch(playing) == 0
+                || !cups::music_switch(playing)
             {
                 return None;
             }
@@ -431,7 +385,7 @@ const MAP_TRACK: i32 = 75;
 
 /// `cmp wI, wC` of a table row read by track ID: the index wI, also in the stack slot it is read
 /// from again. The sound parameters' music rows (+0x78 of [[main+0x12f9d98]] + 0xa0, 32 bytes a
-/// track) give an extra track its sound bank track's row; mk8_cups.c then serves its own music in
+/// track) give an extra track its sound bank track's row; src/cups/music.rs then serves its own music in
 /// that stream's place. The race map's rows (Common/Mush/UI.bin, +0xf8) give it the row most tracks
 /// share: the default one, with no scale and no place, put its map big in the middle.
 ///
@@ -440,7 +394,7 @@ unsafe fn track_row(regs: &mut Regs, param: u32) {
     let index = (param >> 14 & 31) as usize;
     let offset = ((param >> 4 & 0x3ff) << 22) as i32 >> 22;
     let id = regs[index] as i32;
-    let mut row = cups::mk8_cups_sound_row(id);
+    let mut row = cups::sound_row(id);
     if row == id {
         return;
     }
@@ -460,7 +414,7 @@ unsafe fn track_row(regs: &mut Regs, param: u32) {
 // ---- The menus
 
 /// `ldr xD, [x0, #0x188]` of the cup select's trophy (main+0x479d98): the save's block the won
-/// trophy is written to and the shown one read from. An extra cup's is mk8_cups.c's.
+/// trophy is written to and the shown one read from. An extra cup's is the host's.
 ///
 /// Parameter: bits 4-8 D, 9 the cup at [x19 + 4] (else [x20]).
 unsafe fn trophy_block(regs: &mut Regs, param: u32) {
@@ -472,7 +426,7 @@ unsafe fn trophy_block(regs: &mut Regs, param: u32) {
     // SAFETY: the user object and the cup the replaced instruction's block has in these registers.
     let (block, cup) = unsafe { (rd(regs[0] + 0x188), (cup as *const i32).read_unaligned()) };
     // SAFETY: as above: an extra cup's block is the host's, found from the same save.
-    regs[(param >> 4 & 31) as usize] = unsafe { cups::mk8_cups_trophy_block(block, cup) };
+    regs[(param >> 4 & 31) as usize] = unsafe { cups::trophy_block(block, cup) };
 }
 
 const fn utf16<const N: usize>(ascii: &[u8; N]) -> [u16; N] {
@@ -513,16 +467,13 @@ fn rename(regs: &mut Regs, param: u32, t: &Thread) {
 /// The gate stands for `add x1, x19, #0x3f0`, before `b.ne <the block's find>` and with the cut
 /// `mov x0, x19`.
 unsafe fn menu_next(regs: &mut Regs, t: &Thread) {
-    let (mut pane, mut label) = (ptr::null(), 0);
     let layout = t.menu_layout.get();
     if t.menu_label.get().is_none() && layout != 0 {
-        // SAFETY: two places to fill; the set-up's own string is at sp.
-        unsafe {
-            if cups::mk8_cups_menu_text(&mut pane, &mut label) != 0 {
-                find_again(regs, layout, pane);
-                t.menu_label.set(Some(label));
-                return;
-            }
+        if let Some((pane, label)) = cups::menu_text() {
+            // SAFETY: the set-up's own string is at sp.
+            unsafe { find_again(regs, layout, pane.as_ptr()) };
+            t.menu_label.set(Some(label));
+            return;
         }
     }
     t.menu_label.set(None);
@@ -563,7 +514,7 @@ unsafe extern "C" fn mk8_hud_gate(regs: *mut u64, param: c_int) {
             9 => rename(regs, param, t),
             // add w9, w9, w9, lsl #1: the cup whose trophy pictures show, 3 for each of the game's 24
             // (mn_L_Trophy_00's TrophyChange)
-            10 => regs[9] = u64::from(cups::mk8_cups_trophy_cup(regs[9] as c_int) as u32),
+            10 => regs[9] = u64::from(cups::trophy_cup(regs[9] as i32) as u32),
             11 => trophy_block(regs, param),
             _ => {}
         }

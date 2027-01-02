@@ -7,7 +7,7 @@ version = "0.1.0"
 edition = "2024"
 rust-version = "1.85"
 license = "GPL-3.0-only"
-description = "The Rust half of libpn_mod_ctgp.so: Mario Kart 8 Deluxe's race HUD and menu lines"
+description = "The Rust half of libpn_mod_ctgp.so: Mario Kart 8 Deluxe's extra cups, race HUD and menu lines"
 publish = false
 
 [lib]

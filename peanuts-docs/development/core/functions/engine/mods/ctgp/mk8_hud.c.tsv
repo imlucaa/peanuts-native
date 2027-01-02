@@ -1,11 +1,11 @@
 kind	name	function	commit	fate	where	test	why
-function	base			gone			replaced by engine/mods/ctgp/src/host.rs::main_base, compared with the C by tests/test_mk8_hud_old_c.py
-function	digits			gone			replaced by engine/mods/ctgp/src/hud.rs::digits, compared with the C by tests/test_mk8_hud_old_c.py
-function	hud_gate			gone			replaced by engine/mods/ctgp/src/hud.rs::mk8_hud_gate, compared with the C by tests/test_mk8_hud_old_c.py
-function	main_base			gone			replaced by engine/mods/ctgp/src/host.rs::main_base, compared with the C by tests/test_mk8_hud_old_c.py
-function	racer_speed			gone			replaced by engine/mods/ctgp/src/hud.rs::racer_speed, compared with the C by tests/test_mk8_hud_old_c.py
-function	rd			gone			replaced by engine/mods/ctgp/src/hud.rs::rd, compared with the C by tests/test_mk8_hud_old_c.py
-function	seconds			gone			replaced by engine/mods/ctgp/src/hud.rs::now (a std Instant), compared with the C by tests/test_mk8_hud_old_c.py
-function	slot			gone			replaced by engine/mods/ctgp/src/hud.rs::find_or_add, compared with the C by tests/test_mk8_hud_old_c.py
-function	song_line			gone			replaced by engine/mods/ctgp/src/hud.rs::text, compared with the C by tests/test_mk8_hud_old_c.py
-function	song_update			gone			replaced by engine/mods/ctgp/src/hud.rs::update_song, compared with the C by tests/test_mk8_hud_old_c.py
+function	base			gone			replaced by engine/mods/ctgp/src/host.rs::main, compared with the C by tests/test_ctgp_old_c.py
+function	digits			gone			replaced by engine/mods/ctgp/src/hud.rs::digits, compared with the C by tests/test_ctgp_old_c.py
+function	hud_gate			gone			replaced by engine/mods/ctgp/src/hud.rs::mk8_hud_gate, compared with the C by tests/test_ctgp_old_c.py
+function	main_base			gone			replaced by engine/mods/ctgp/src/host.rs::main, compared with the C by tests/test_ctgp_old_c.py
+function	racer_speed			gone			replaced by engine/mods/ctgp/src/hud.rs::racer_speed, compared with the C by tests/test_ctgp_old_c.py
+function	rd			gone			replaced by engine/mods/ctgp/src/gate.rs::rd, compared with the C by tests/test_ctgp_old_c.py
+function	seconds			gone			replaced by engine/mods/ctgp/src/hud.rs::now (a std Instant), compared with the C by tests/test_ctgp_old_c.py
+function	slot			gone			replaced by engine/mods/ctgp/src/hud.rs::find_or_add, compared with the C by tests/test_ctgp_old_c.py
+function	song_line			gone			replaced by engine/mods/ctgp/src/hud.rs::text, compared with the C by tests/test_ctgp_old_c.py
+function	song_update			gone			replaced by engine/mods/ctgp/src/hud.rs::update_song, compared with the C by tests/test_ctgp_old_c.py
