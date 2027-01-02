@@ -1247,14 +1247,14 @@ pub(super) fn module(entry: &str, decorations: &str, variables: &str, main: &str
         "Capability 1\nCapability 11\nCapability 5347
          Extension 1599492179 1599227979 1937336432 1818321769 1869902687 1701273970 1718968927 7497062
          MemoryModel 5348 1\n{entry}Decorate array 6 4\nDecorate rows 6 16
-         Decorate block 2\nDecorate table 34 0\nDecorate table 33 0
+         Decorate block 2\nDecorate table_block 3\nDecorate table 34 0\nDecorate table 33 0
          Decorate numbers 34 0\nDecorate numbers 33 1\nDecorate in0 30 0\nDecorate in1 30 1\n{decorations}
-         MemberDecorate block 0 35 0\nDecorate uniforms 2\nMemberDecorate uniforms 0 35 0
+         MemberDecorate block 0 35 0\nMemberDecorate table_block 0 35 0\nDecorate uniforms 2\nMemberDecorate uniforms 0 35 0
          void = TypeVoid\nbool = TypeBool\nuint = TypeInt 32 0\nint = TypeInt 32 1\nulong = TypeInt 64 0
          float = TypeFloat 32\nuvec2 = TypeVector uint 2\nuvec4 = TypeVector uint 4\nvec4 = TypeVector float 4
-         array = TypeRuntimeArray uint\nblock = TypeStruct array\nrows = TypeArray vec4 #64\nuniforms = TypeStruct rows
+         array = TypeRuntimeArray uint\nblock = TypeStruct array\ntable_block = TypeStruct array\nrows = TypeArray vec4 #64\nuniforms = TypeStruct rows
          three = TypeArray uint #3\npair = TypeStruct uint uint
-         uniform_block = TypePointer 2 block\nuniform_uniforms = TypePointer 2 uniforms\nuniform_uint = TypePointer 2 uint
+         uniform_block = TypePointer 2 table_block\nuniform_uniforms = TypePointer 2 uniforms\nuniform_uint = TypePointer 2 uint
          uniform_vec4 = TypePointer 2 vec4\nprivate_uint = TypePointer 6 uint\nprivate_three = TypePointer 6 three
          function_int = TypePointer 7 int\ninput_uvec4 = TypePointer 1 uvec4
          physical_uint = TypePointer 5349 uint\nphysical_uvec4 = TypePointer 5349 uvec4
