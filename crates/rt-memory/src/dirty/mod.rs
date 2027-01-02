@@ -342,6 +342,42 @@ impl Range {
         failed.calls += 1;
     }
 
+    /// Protects a coalesced run containing bridged `PROTECTED` islands.
+    ///
+    /// Tries one `mprotect(PROT_READ)` over `first..end` first. If that fails (for example, an unmapped hole inside one
+    /// sub-run or `vm.max_map_count`), restores every bridged island directly to `PROTECTED` without marking it `UNSEEN`,
+    /// and retries each unbridged `NONE` sub-run independently so healthy sub-runs still protect cleanly.
+    fn protect_bridged_run(
+        &self,
+        first: usize,
+        end: usize,
+        none_runs: &[(usize, usize)],
+        failed: &mut Failed,
+    ) {
+        let (at, len) = (self.address(first), self.address(end) - self.address(first));
+        if change(at, len, PROT_READ) == 0 {
+            let written = &self.pages().written[first..end];
+            for (page, written) in (first..end).zip(written) {
+                if written.load(SeqCst) == UNSEEN {
+                    self.stamp(page);
+                }
+                self.set_state(page, PROTECTED);
+            }
+            return;
+        }
+        let mut cursor = first;
+        for &(sub_start, sub_end) in none_runs {
+            for p in cursor..sub_start {
+                self.set_state(p, PROTECTED);
+            }
+            self.protect_run(sub_start, sub_end, failed);
+            cursor = sub_end;
+        }
+        for p in cursor..end {
+            self.set_state(p, PROTECTED);
+        }
+    }
+
     /// Protects the pages `first..=last`, with one `mprotect` for each run of writable ones: page by page the first upload of large
     /// textures made thousands of calls a frame.
     ///
@@ -354,6 +390,8 @@ impl Range {
         const MAX_BRIDGE_PAGES: usize = 16;
         let ever = &self.pages().ever;
         let mut run: Option<usize> = None;
+        let mut sub_start: Option<usize> = None;
+        let mut none_runs: Vec<(usize, usize)> = Vec::new();
         let mut last_none: usize = 0;
         let mut bridged: usize = 0;
         let mut fresh = false;
@@ -367,6 +405,7 @@ impl Range {
             };
             if took.is_ok() {
                 run.get_or_insert(page);
+                sub_start.get_or_insert(page);
                 last_none = page;
                 bridged = 0;
                 let new = !ever[page].swap(true, Relaxed);
@@ -381,6 +420,9 @@ impl Range {
             {
                 took = self.take(page, PROTECTED);
                 if took.is_ok() {
+                    if let Some(ss) = sub_start.take() {
+                        none_runs.push((ss, page));
+                    }
                     fresh = false;
                     bridged += 1;
                     page += 1;
@@ -392,7 +434,17 @@ impl Range {
             }
             fresh = false;
             if let Some(start) = run.take() {
-                self.protect_run(start, last_none + 1, failed);
+                if let Some(ss) = sub_start.take() {
+                    if !none_runs.is_empty() {
+                        none_runs.push((ss, last_none + 1));
+                    }
+                }
+                if none_runs.is_empty() {
+                    self.protect_run(start, last_none + 1, failed);
+                } else {
+                    self.protect_bridged_run(start, last_none + 1, &none_runs, failed);
+                    none_runs.clear();
+                }
                 for p in (last_none + 1)..page {
                     self.set_state(p, PROTECTED);
                 }

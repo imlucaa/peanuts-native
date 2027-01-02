@@ -1132,3 +1132,36 @@ fn protect_bridges_small_protected_islands_trims_edges_and_respects_cap() {
     );
     assert_eq!(big.states(), [PROTECTED; 20]);
 }
+
+#[test]
+fn protect_bridged_failure_preserves_islands_and_protects_healthy_subruns() {
+    let m = Memory::pool(6);
+    let span = pn_mem_dirty_span(m.page(0), 6 * page());
+    assert!(!span.is_null());
+    m.protect(0, 6);
+    // [P, N, P, P, N, P] -> bridged run covers [1..5) with islands [2..4).
+    pn_mem_dirty_before_write(m.page(1), page());
+    pn_mem_dirty_before_write(m.page(4), page());
+    let before_stamp = pn_mem_dirty_now();
+    // Inject failure covering page 4 so the coalesced [1..5) mprotect fails; fallback must keep
+    // pages 2 and 3 PROTECTED (not UNSEEN) and still protect healthy sub-run page 1.
+    let res = failing(
+        Fail::Inside(m.page(4).addr(), m.page(6).addr()),
+        PROT_READ,
+        || {
+            // SAFETY: live span covering 6 pages.
+            unsafe { protect_span(span, m.page(0), 6 * page()) }
+        },
+    );
+    assert!(res.is_none(), "failing sub-run reports failure");
+    assert_eq!(
+        m.states(),
+        [PROTECTED, PROTECTED, PROTECTED, PROTECTED, NONE, PROTECTED]
+    );
+    assert!(
+        !m.since(2, 2, before_stamp),
+        "bridged PROTECTED islands must not be marked UNSEEN"
+    );
+    assert!(!m.writable(1), "healthy sub-run must still be protected");
+    assert!(m.writable(4), "failing sub-run stays writable");
+}
