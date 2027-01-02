@@ -4046,25 +4046,6 @@ typedef struct PnVkbAheadNow {
 } PnVkbAheadNow;
 
 /**
- * The first part of the replay's `vka_shader` (`vka.h`), read in place.
- */
-typedef struct PnVkbPipelineShader {
-    struct PnVkbShader shader;
-    /**
-     * Of [`pn_vkb_modules_new`](super::modules::pn_vkb_modules_new).
-     */
-    const void *modules;
-    /**
-     * The bindings its module's texel atomics were moved out of; changed atomically.
-     */
-    PN_ATOMIC(uint64_t) atomics;
-    /**
-     * Above 0: a geometry shader whose memory writes are made under a claim.
-     */
-    int32_t claims;
-} PnVkbPipelineShader;
-
-/**
  * What making pipelines ahead of their draws takes of the replay. Shaders live as long as the process.
  */
 typedef struct PnVkbAheadHost {
