@@ -242,6 +242,12 @@ typedef struct PnBackendDefaults PnBackendDefaults;   // pn_gpu_hal.h
 #define PN_MODULE_LAYER 11
 
 /**
+ * The module of a compute pipeline (retyped as `PN_MODULE_IMAGES` says) with several workgroups as one, by `map`
+ * (`cs_merge::Merge::code`).
+ */
+#define PN_MODULE_MERGED 12
+
+/**
  * The device has vertexPipelineStoresAndAtomics: vertex, tessellation and geometry modules may take the code
  * (`VKA_PFB_VTX_STORES`).
  */

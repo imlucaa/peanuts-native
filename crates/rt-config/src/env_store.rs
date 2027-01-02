@@ -1344,6 +1344,12 @@ fn pipe_fast_is_opt_in() {
     }
 }
 
+/// `DM_VK_CS_MERGE=1` (restart, off by default): several small workgroups of a compute shader run as one.
+pub fn cs_merge() -> bool {
+    static ON: OnceLock<bool> = OnceLock::new();
+    *ON.get_or_init(|| get_var("DM_VK_CS_MERGE").is_some_and(|v| atoi(&v) == 1))
+}
+
 /// Restart-only size override for the blocks shared by Vulkan images.
 pub fn imgmem_block_mb() -> i32 {
     static MB: OnceLock<i32> = OnceLock::new();

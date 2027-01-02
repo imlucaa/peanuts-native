@@ -128,6 +128,7 @@ fn make(
         shader,
         layout,
         retyped: [0; 5],
+        merged: 0,
     };
     let made = dispatch_ahead(host, d, 0);
     (made, host.now() - since)

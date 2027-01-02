@@ -162,6 +162,7 @@ const RESTART: &[&str] = &[
     "DM_VK_RAM_SAVER_PREWARM_MS",
     "DM_VK_PREWARM_PICK",
     "DM_VK_PIPE_FAST",
+    "DM_VK_CS_MERGE",
     "DM_VK_IMGMEM_BLOCK_MB",
     "DM_VK_LC_GLOBAL",
     "DM_VK_PSO_ASYNC",

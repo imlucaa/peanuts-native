@@ -2763,7 +2763,8 @@ public final class PnkStore {
             "DM_VK_CUBE_EVERY",
             "DM_VK_VEGETATION",
             "DM_VK_GIDENT",
-            "DM_VK_LIGHT_ATLAS_PREFETCH")));
+            "DM_VK_LIGHT_ATLAS_PREFETCH",
+            "DM_VK_CS_MERGE")));
 
     // Mirrors dev.peanuts.app.RamSaver.ENV_LINES without importing app-package classes.
     private static final List<String> RAM_SAVER_DEFAULT_ENV = Collections.unmodifiableList(Arrays.asList(

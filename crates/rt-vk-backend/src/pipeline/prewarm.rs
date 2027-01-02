@@ -685,6 +685,7 @@ impl Run {
                 shader,
                 layout,
                 retyped,
+                merged: 0,
             };
             let made = dispatch_ahead(host, d, r.hash);
             if made {

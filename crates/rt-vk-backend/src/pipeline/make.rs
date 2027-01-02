@@ -19,7 +19,7 @@ use super::prewarm::PnVkbAheadHost;
 use super::programs::programs;
 use super::slow_parts;
 use super::vk::{self, *};
-use super::workers;
+use super::workers::{self, Dispatch};
 use crate::facts::PN_VKB_DRAW_FIXED_TOPOLOGY;
 use rt_config::{PnEngineConfig, PnLiveControls};
 use rt_gpu_hal::PnBackendDefaults;
@@ -946,15 +946,16 @@ fn made(host: &Host, sh: Shaders, layout: &PnVkbLayout, key: &Key, ask: Ask) -> 
 }
 
 /// `DMSH_VK_KIND_SHARED_SPILL`: shared memory in a buffer, dispatched in parts with a base workgroup.
-const SHARED_SPILL: u8 = 22;
+pub(super) const SHARED_SPILL: u8 = 22;
 
-/// The compute pipeline of `cs` made from `module`, which is the one for images retyped by `masks`.
+/// The compute pipeline of `cs` made from `module`, which is the one for images retyped by `masks` (behind them, how its
+/// workgroups are merged, if they are).
 fn compute(
     host: &Host,
     cs: &PnVkbPipelineShader,
     layout: u64,
     module: u64,
-    masks: &[u64; 5],
+    masks: &[u64],
     ask: Ask,
 ) -> Made {
     compute_with_cache(host, cs, layout, module, masks, ask, cache::handle())
@@ -965,7 +966,7 @@ fn compute_with_cache(
     cs: &PnVkbPipelineShader,
     layout: u64,
     module: u64,
-    masks: &[u64; 5],
+    masks: &[u64],
     ask: Ask,
     cache_handle: u64,
 ) -> Made {
@@ -1134,16 +1135,11 @@ pub fn graphics(host: &Host, ask: Ask, sh: Shaders, layout: &PnVkbLayout, key: &
     }
 }
 
-/// Makes a compute pipeline from `module`, the shader's own or the one with its images at `retyped` retyped.
-pub fn dispatch(
-    host: &Host,
-    ask: Ask,
-    cs: &PnVkbPipelineShader,
-    layout: u64,
-    module: u64,
-    retyped: &[u64; 5],
-) -> Made {
-    let make = || compute(host, cs, layout, module, retyped, ask);
+/// Makes the compute pipeline of `d` from `module`, its [`Dispatch::module`].
+pub fn dispatch(host: &Host, ask: Ask, d: &Dispatch, module: u64) -> Made {
+    let mut state = d.retyped.to_vec();
+    state.extend((d.merged != 0).then_some(d.merged));
+    let make = || compute(host, d.shader, d.layout.layout, module, &state, ask);
     let since = std::time::Instant::now();
     let made = catch_unwind(AssertUnwindSafe(make)).unwrap_or_default();
     Made {
@@ -1429,6 +1425,12 @@ mod tests {
             GraphicsKey::state_bytes(&key),
         );
         let dispatch_of = |key| Compile::of(PN_COMPILE_COMPUTE, &[key], &[0; 40]);
+        let of = |shader| Dispatch {
+            shader,
+            layout,
+            retyped: [0; 5],
+            merged: 0,
+        };
         let hit = |what| {
             claim(what).unwrap();
             hung(thread());
@@ -1439,10 +1441,10 @@ mod tests {
                 &(|| graphics(&host, Ask::Frame, sh, &layout, &key)) as &dyn Fn() -> Made,
             ),
             (&dispatch_of(0x52), &|| {
-                dispatch(&host, Ask::Frame, cs, 1, 0, &[0; 5])
+                dispatch(&host, Ask::Frame, &of(cs), 0)
             }),
             (&dispatch_of(0x53), &|| {
-                dispatch(&host, Ask::Frame, large, 1, 1, &[0; 5])
+                dispatch(&host, Ask::Frame, &of(large), 1)
             }),
         ] {
             hit(what);

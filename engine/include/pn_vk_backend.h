@@ -9673,6 +9673,19 @@ uint64_t pn_vkb_dispatch_pipeline(const struct PnVkbPipelineShader *cs,
                                   bool may_skip);
 
 /**
+ * `DM_VK_CS_MERGE`: what a dispatch of `x` by `y` by `z` groups with `pipeline`, one of the frame path's last two, is recorded
+ * with: the pipeline that runs several workgroups as one, and `x` or `y` divided by how many; or all as it is where that is
+ * off, does not help, may not be, or is not made yet (a background thread makes it).
+ *
+ * # Safety
+ * `x` and `y` are writable. The frame path's thread only.
+ */
+uint64_t pn_vkb_dispatch_merged(uint64_t pipeline,
+                                uint32_t *x,
+                                uint32_t *y,
+                                uint32_t z);
+
+/**
  * Whether what a dispatch of `x` by `y` by `z` groups writes is read as a value, so that it is never skipped: one invocation
  * that writes a storage buffer, a storage texel buffer or raw global memory sets counters the CPU reads back (Unravel Two's
  * particles, whose old count led past the end of their buffer) or the group counts of a later indirect dispatch (Princess

@@ -142,6 +142,8 @@ pub struct ComputeKey {
     pub shader: usize,
     pub layout: u64,
     pub retyped: [u64; 5],
+    /// How its workgroups are merged ([`crate::cs_merge::Merge::code`]), 0: not.
+    pub merged: u64,
 }
 
 #[repr(u8)]

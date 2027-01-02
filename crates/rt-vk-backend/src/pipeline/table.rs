@@ -13,12 +13,14 @@ use super::compile::pn_compile_busy;
 use super::describe::*;
 use super::driver::log;
 use super::layouts::PnVkbLayout;
-use super::make::{self, Ask, Host, Made, STATS, host, shaders};
+use super::make::{self, Ask, Host, Made, SHARED_SPILL, STATS, host, shaders};
 use super::programs;
 use super::threads::raise;
 use super::workers::{self, Dispatch, Draw, SKIPPED, WAITED_NS};
+use rt_config::env_store::cs_merge;
 use rt_pso::PnTfLayout;
 use rt_pso::compile_guard::thread;
+use rt_pso::cs_merge::Merge;
 use rt_pso::grown::Grown;
 use rt_pso::module::library::{Bind, GMEM_LOG, RW, SBUF, SBUF_UBO};
 use rt_pso::pipeline_table::*;
@@ -54,7 +56,7 @@ static DISPATCH_CACHE_GEN: AtomicU64 = AtomicU64::new(0);
 fn compute_place(key: &ComputeKey) -> usize {
     const STEP: u64 = 0x9e37_79b9_7f4a_7c15;
     let mut h = (key.shader as u64).wrapping_mul(STEP) ^ key.layout.rotate_left(23);
-    for &m in &key.retyped {
+    for &m in key.retyped.iter().chain([&key.merged]) {
         h = (h ^ m).wrapping_mul(STEP).rotate_left(32);
     }
     ((h ^ (h >> 32)) as usize) & (COMPUTE_RECENT_PLACES - 1)
@@ -222,6 +224,8 @@ thread_local! {
     static RECENT: Box<[Cell<Option<Pair>>]> = vec![Cell::new(None); RECENT_PLACES].into();
     /// The frame path's last dispatch and recent dispatches by [`compute_place`].
     static COMPUTE_CACHE: ComputeTlsCache = const { ComputeTlsCache::new() };
+    /// The pipelines the frame path's last two dispatches got and what they are made from ([`pn_vkb_dispatch_merged`]).
+    static FRAME_DISPATCHES: Cell<[Option<(u64, Dispatch)>; 2]> = const { Cell::new([None; 2]) };
     static PENDING: Cell<c_int> = const { Cell::new(0) };
 }
 
@@ -314,8 +318,11 @@ fn note_input(host: &Host, s: &Shaders, key: &Key) {
 
 /// A record without masks, with the integer ones (16 bytes) or with all five (an older host skips such a one). Without
 /// the masks in the list no start made these variants ahead: 7 of Age of Calamity's, 0.8-3.9 s each, froze its first
-/// battle for 15 s.
+/// battle for 15 s. One with merged workgroups stays out: its dispatches have another pipeline until it is made.
 fn note_dispatch(host: &Host, d: &Dispatch, ns: u64) {
+    if d.merged != 0 {
+        return;
+    }
     let bytes: Vec<u8> = d.retyped.iter().flat_map(|m| m.to_ne_bytes()).collect();
     let n = match d.retyped {
         [0, 0, 0, ..] => 0,
@@ -422,7 +429,7 @@ fn used(e: &Entry) -> u64 {
 
 /// Makes the pipeline of a new entry. `record`: the one it is made ahead from, 0: none.
 pub fn build_dispatch(host: &Host, job: Claim, d: &Dispatch, module: u64, ask: Ask, record: u64) {
-    let made = make::dispatch(host, ask, d.shader, d.layout.layout, module, &d.retyped);
+    let made = make::dispatch(host, ask, d, module);
     if made.left_out {
         job.publish(State::LeftOut, 0);
         if ask == Ask::Frame {
@@ -482,11 +489,7 @@ fn dispatch(
     if on(|l| &l.skip_ndve) && left(d.shader.key()) {
         return (0, false);
     }
-    let key = ComputeKey {
-        shader: std::ptr::from_ref(d.shader).addr(),
-        layout: d.layout.layout,
-        retyped: d.retyped,
-    };
+    let key = d.key();
     let epoch = DISPATCH_CACHE_GEN.load(Acquire);
     let base_unknown =
         d.retyped[0] | d.retyped[1] | d.retyped[2] == 0 && !d.shader.compute_module_known();
@@ -502,7 +505,7 @@ fn dispatch(
             return dispatch_result(e, frame);
         }
     }
-    let module = d.shader.compute_module(d.retyped);
+    let module = d.module();
     if module == 0 {
         return (0, false); // (a retyped one that cannot be made: the caller takes the base pipeline)
     }
@@ -550,8 +553,7 @@ fn dispatch(
         }
         return (e.now().1, true);
     }
-    let layout = d.layout.layout;
-    let made = make::dispatch(host, Ask::FrameTry, d.shader, layout, module, &d.retyped);
+    let made = make::dispatch(host, Ask::FrameTry, &d, module);
     if made.left_out {
         job.publish(State::LeftOut, 0);
         PENDING.set(LEFT_OUT);
@@ -569,6 +571,46 @@ fn dispatch(
         COMPUTE_CACHE.with(|c| c.insert(k, found, epoch));
     }
     (made.pipeline, true)
+}
+
+/// The pipeline of a dispatch that only saves time, because what it does has another way: from the cache, or made by a
+/// background thread; 0 until it is there, and where there is no such thread. The frame never waits for it, also not with
+/// `DM_VK_CS_ASYNC=0`, and none of its dispatches counts as skipped.
+pub fn spare(shader: &'static PnVkbPipelineShader, layout: &PnVkbLayout) -> u64 {
+    spare_of(Dispatch {
+        shader,
+        layout: *layout,
+        retyped: [0; 5],
+        merged: 0,
+    })
+}
+
+fn spare_of(d: Dispatch) -> u64 {
+    let Some(host) = host() else { return 0 };
+    let make = || {
+        let key = d.key();
+        if let Some((_, e)) = DISPATCHES.find(&key, |k| *k == key) {
+            prewarm::used(e.first_use());
+            return e.now().1;
+        }
+        let module = d.module();
+        if module == 0 || workers::threads(host) == 0 {
+            return 0;
+        }
+        let (e, job) = entry(&DISPATCHES, key, || Entry::new(None, 0));
+        let Some(job) = job else { return e.now().1 };
+        let made = make::dispatch(host, Ask::FrameTry, &d, module);
+        if made.left_out {
+            job.publish(State::LeftOut, 0);
+        } else if made.pipeline != 0 {
+            publish_dispatch(job, &made);
+            note_dispatch(host, &d, made.ns);
+        } else {
+            workers::queue_dispatch(host, job, d);
+        }
+        made.pipeline
+    };
+    catch_unwind(AssertUnwindSafe(make)).unwrap_or(0)
 }
 
 /// The shaders by stage as the table tells them apart.
@@ -796,10 +838,66 @@ pub unsafe extern "C" fn pn_vkb_dispatch_pipeline(
     // SAFETY: per contract.
     let d = unsafe { Dispatch::read(cs, layout, retyped) };
     let Some(host) = host() else { return 0 };
-    catch_unwind(AssertUnwindSafe(|| {
+    let pipeline = catch_unwind(AssertUnwindSafe(|| {
         dispatch(host, d, frame, may_skip, None).0
     }))
-    .unwrap_or(0)
+    .unwrap_or(0);
+    if frame && cs_merge() {
+        // (a dispatch asks for its shader's own, then perhaps for one with retyped images)
+        FRAME_DISPATCHES.set([Some((pipeline, d)), FRAME_DISPATCHES.get()[0]]);
+    }
+    pipeline
+}
+
+/// Dispatches recorded with merged workgroups since [`take_merged`].
+static MERGED: AtomicU64 = AtomicU64::new(0);
+
+pub fn take_merged() -> u64 {
+    MERGED.swap(0, Relaxed)
+}
+
+/// `DM_VK_CS_MERGE`: what a dispatch of `x` by `y` by `z` groups with `pipeline`, one of the frame path's last two, is recorded
+/// with: the pipeline that runs several workgroups as one, and `x` or `y` divided by how many; or all as it is where that is
+/// off, does not help, may not be, or is not made yet (a background thread makes it).
+///
+/// # Safety
+/// `x` and `y` are writable. The frame path's thread only.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn pn_vkb_dispatch_merged(
+    pipeline: u64,
+    x: *mut u32,
+    y: *mut u32,
+    z: u32,
+) -> u64 {
+    if !cs_merge() {
+        return pipeline;
+    }
+    // SAFETY: per contract.
+    let (x, y) = unsafe { (&mut *x, &mut *y) };
+    let recent = FRAME_DISPATCHES.get();
+    let of = recent.iter().flatten().find(|(p, _)| *p == pipeline);
+    let Some((d, merge)) = of.and_then(|(_, d)| Some((d, merge_of(d, [*x, *y, z])?))) else {
+        return pipeline;
+    };
+    match spare_of(Dispatch {
+        merged: Merge::code(Some(merge)),
+        ..*d
+    }) {
+        0 => pipeline,
+        merged => {
+            let groups = if merge.axis == 0 { x } else { y };
+            *groups /= u32::from(merge.n);
+            MERGED.fetch_add(1, Relaxed);
+            merged
+        }
+    }
+}
+
+/// (shared memory in a buffer has a slice for each workgroup, found by its number)
+fn merge_of(d: &Dispatch, groups: [u32; 3]) -> Option<Merge> {
+    let spills = || d.shader.binds().iter().any(|b| b.kind == SHARED_SPILL);
+    let merge = Merge::of(d.shader.entry().local.map(u32::from), groups)?;
+    (d.shader.pin() == 0 && !spills()).then_some(merge)
 }
 
 /// Whether what a dispatch of `x` by `y` by `z` groups writes is read as a value, so that it is never skipped: one invocation
@@ -1008,6 +1106,7 @@ mod tests {
             shader: 0x10_0000,
             layout: 42,
             retyped: [0; 5],
+            merged: 0,
         };
         let (k_base, e_base) = leak_compute(base, State::Made, 1001);
         assert!(cache.get(&base, epoch).is_none());
@@ -1029,6 +1128,10 @@ mod tests {
             diff_mask.retyped[i] = 1;
             assert!(cache.get(&diff_mask, epoch).is_none());
         }
+
+        let mut diff_merge = base;
+        diff_merge.merged = 2;
+        assert!(cache.get(&diff_merge, epoch).is_none());
 
         // Find a distinct key that collides into the same recent slot as `base`.
         let slot = compute_place(&base);
@@ -1080,12 +1183,14 @@ mod tests {
             shader: 0x20_0000,
             layout: 7,
             retyped: [1, 2, 3, 4, 5],
+            merged: 0,
         };
         let (k1_ref, e1_made) = leak_compute(k1, State::Made, 777);
         let k_making = ComputeKey {
             shader: 0x20_0100,
             layout: 7,
             retyped: [0; 5],
+            merged: 0,
         };
         let (km_ref, e_making) = leak_compute(k_making, State::Making, 0);
 

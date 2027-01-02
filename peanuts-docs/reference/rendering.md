@@ -1365,6 +1365,13 @@ The texture cache manages the backing images. Identical dimensions in two slots 
 - **Check:** phone check pending. Built for Android (NDK 28 `-fsyntax-only -Wall` of the changed files) and the unit tests. Expected on a long session of the game below: the `full barriers` per frame fall by about the dispatches a frame, `compute-to-compute` about equal to them, and `GPU busy` lower in the frames with many dispatches; `DM_VK_BAR_NARROW=0` live in the same session for the A/B.
 - **Found on:** [Pokémon Pokopia](../../games/0400A3A01EE4C000/README.md#found-on-this-game): its GPU particle emitters, up to 1,566 1-group dispatches a frame after long play, each followed by the game's barrier; `GPU busy` p50 10.9 → 24 ms and 60 → 30 fps on a Lenovo TB321FU (Adreno 750, Turnip).
 
+### Half-empty waves in dispatches of 8x8 workgroups (Android)
+
+- **Symptom:** (Android, Adreno 740) a full-screen or simulation dispatch with small workgroups (8x8, 64x1) takes as long as one with twice the invocations.
+- **Cause:** the GPU gives every workgroup a pair of waves of its own, 128 lanes. A workgroup of 64 invocations leaves half of them empty and costs the same.
+- **Fix:** general, off by default (`DM_VK_CS_MERGE=1`, `crates/rt-pso/src/cs_merge.rs`): two workgroups (more where they are smaller) run as one. The module's workgroup is that many times as long in x or y, each invocation works out the workgroup and local number the game gave it, and the dispatch has that many times fewer groups. Only where nothing in the module can tell: no barrier, shared memory, atomic, subgroup operation or implicit derivative, and no descriptor picked by a variable. Only from 384 workgroups on: a smaller dispatch does not fill the GPU, and merged workgroups then only wait for each other. Indirect dispatches stay as they are. The merged pipeline comes from the pipeline cache or a background thread; until then the game's own runs. The idea and the limit are peanuts-turnip's (`0025-merge-small-workgroups.patch`), which does it in the driver; with that driver both together change nothing more, since a merged module fills the waves already.
+- **Check:** `crates/rt-pso/tests/cs_merge_tests.rs`: a merged dispatch has the same invocations as the game's. Not yet measured on a device. The log names each shader (`2 workgroups of 8x8x1 run as one`, or why not), and the census line `dispatches with several workgroups run as one` counts them.
+
 ### Render graph planning time on the replay thread (Android)
 
 - **Symptom:** enabling B3 or L7 raises the CPU time per frame in the replay's pace log even when GPU time stays the same.

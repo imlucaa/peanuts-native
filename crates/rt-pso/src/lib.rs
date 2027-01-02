@@ -7,6 +7,7 @@ pub mod bind_walk;
 pub mod builds;
 pub mod cache_files;
 pub mod clip_dist;
+pub mod cs_merge;
 pub mod compile_guard;
 pub mod contain;
 mod cs_img;

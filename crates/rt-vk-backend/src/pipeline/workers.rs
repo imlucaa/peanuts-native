@@ -25,7 +25,7 @@ use rt_pso::compile_guard::thread;
 use rt_pso::cs_lane_wait_us;
 use rt_pso::heavy::pn_heavy_has;
 use rt_pso::pipeline_queue::*;
-use rt_pso::pipeline_table::{Claim, Entry};
+use rt_pso::pipeline_table::{Claim, ComputeKey, Entry};
 use rt_pso::prewarm::record::Key;
 use std::collections::VecDeque;
 use std::ffi::{c_char, c_int};
@@ -52,11 +52,14 @@ impl Draw {
     }
 }
 
-/// What a compute pipeline is made from; `retyped`: the bindings of the images its module reads as another type.
+/// What a compute pipeline is made from; `retyped`: the bindings of the images its module reads as another type; `merged`:
+/// how several workgroups run as one ([`Merge::code`](rt_pso::cs_merge::Merge::code)), 0: they do not.
+#[derive(Clone, Copy)]
 pub struct Dispatch {
     pub shader: &'static PnVkbPipelineShader,
     pub layout: PnVkbLayout,
     pub retyped: [u64; 5],
+    pub merged: u64,
 }
 
 impl Dispatch {
@@ -73,7 +76,25 @@ impl Dispatch {
                 shader: &*shader,
                 layout: *layout,
                 retyped: *retyped.cast(),
+                merged: 0,
             }
+        }
+    }
+
+    /// Its entry in the table.
+    pub fn key(&self) -> ComputeKey {
+        ComputeKey {
+            shader: std::ptr::from_ref(self.shader).addr(),
+            layout: self.layout.layout,
+            retyped: self.retyped,
+            merged: self.merged,
+        }
+    }
+
+    pub fn module(&self) -> u64 {
+        match self.merged {
+            0 => self.shader.compute_module(self.retyped),
+            merged => self.shader.merged_module(self.retyped, merged),
         }
     }
 
@@ -444,7 +465,7 @@ fn missing(host: &'static Host, wanted: Job<Wanted>, oldest: bool) {
     match what {
         What::Draw(d) => build(host, job, d, Ask::Background, missing_since, 0),
         What::Dispatch(d) => {
-            let module = d.shader.compute_module(d.retyped);
+            let module = d.module();
             build_dispatch(host, job, &d, module, Ask::Background, 0);
         }
     }
@@ -529,7 +550,7 @@ fn make_dispatch(host: &Host, wanted: Job<Wanted>, least_mb: u32) {
     job.entry().taken_by(thread());
     let since = host.now();
     if let What::Dispatch(d) = &what {
-        let module = d.shader.compute_module(d.retyped);
+        let module = d.module();
         build_dispatch(host, job, d, module, Ask::Background, 0);
     }
     drop(active);
@@ -794,6 +815,7 @@ mod tests {
                 shader,
                 layout: 1,
                 retyped: [0; 5],
+                merged: 0,
             };
             entry(&table, key, || Entry::new(None, 0))
         };

@@ -75,6 +75,7 @@ impl Census {
 
     pub fn log(&self, h: &PnVkbDiagHost, frame: u64, settled: u64, not_needed: u64) {
         let frames = frame.saturating_sub(self.since.swap(frame, Relaxed));
+        let merged = crate::pipeline::table::take_merged();
         let mut all = self.dropped.swap(0, Relaxed);
         let mut top: Vec<[u64; 4]> = Vec::new();
         for s in &self.sites {
@@ -108,6 +109,12 @@ impl Census {
         }
         cut(&mut line, 900);
         h.log(line);
+        if merged != 0 {
+            h.log(format!(
+                "dispatches with several workgroups run as one: {:.1} a frame (DM_VK_CS_MERGE)",
+                a_frame(merged)
+            ));
+        }
     }
 }
 

@@ -6,6 +6,7 @@
 //! pipeline takes, the other's is destroyed, and no pipeline was made from it.
 
 use super::driver::{create, destroy, log, red};
+use rt_pso::cs_merge::Merge;
 use rt_pso::module::host::{Few, doubled};
 use rt_pso::module::kept::{Held, Kept};
 use rt_pso::module::library::{BASE, CENTROID_INPUT, DUAL, FS, STAGES, Shader, UINT_MIXED};
@@ -30,6 +31,7 @@ struct Said {
     outputs: Few,
     outputs_kept: Few,
     images: Few,
+    merged: Few,
     textures: Few,
     layer: Few,
 }
@@ -228,6 +230,19 @@ fn tell(maker: &Maker, sh: &Shader, r: &PnModuleRecipe, got: &Outcome) {
             "pixel shader {key:016x}: float outputs {u} (uint) / {s} (int) retyped for their integer targets (their bits written as they are)"
         )),
         PN_MODULE_IMAGES => images(key, r, got),
+        PN_MODULE_MERGED if said.merged.within(24) => {
+            let [x, y, z] = sh.entry.local;
+            if let (1.., Some(Merge { axis, n })) = (m, Merge::from_code(r.map)) {
+                let axis = ["x", "y"][usize::from(axis & 1)];
+                log(&format!(
+                    "compute shader {key:016x}: {n} workgroups of {x}x{y}x{z} run as one, side by side in {axis} (DM_VK_CS_MERGE)"
+                ));
+            } else {
+                log(&format!(
+                    "compute shader {key:016x}: workgroups of {x}x{y}x{z} not merged: {why} (DM_VK_CS_MERGE)"
+                ));
+            }
+        }
         PN_MODULE_LAYER if m == 0 && !why.is_empty() && said.layer.within(8) => red(&format!(
             "vertex shader {key:016x}: no geometry shader made that selects its layer ({why}): all is drawn into the first one"
         )),

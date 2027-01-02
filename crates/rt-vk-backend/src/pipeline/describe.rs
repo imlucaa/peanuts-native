@@ -193,6 +193,20 @@ impl PnVkbPipelineShader {
         known.unwrap_or_else(|| self.owner().map_or(0, |o| compute(&o)))
     }
 
+    /// The same with several workgroups as one ([`Merge::code`](rt_pso::cs_merge::Merge::code)); 0: it may not run so.
+    pub fn merged_module(&self, [u, s, f, h4, h2]: [u64; 5], merged: u64) -> u64 {
+        self.module(PnModuleRecipe {
+            kind: PN_MODULE_MERGED,
+            u,
+            s,
+            f,
+            h4,
+            h2,
+            map: merged,
+            ..Default::default()
+        })
+    }
+
     /// Whether this shader's un-retyped compute module is already cached in [`Kept`].
     pub fn compute_module_known(&self) -> bool {
         // SAFETY: null or its modules, which live as long as it does.

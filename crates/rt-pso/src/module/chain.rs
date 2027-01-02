@@ -18,6 +18,7 @@ use super::rawload_base::{rawload_base_cached, rawload_base_windowed};
 use super::subgroups::{STAGE_BIT, Stages, shuffles};
 use super::ubo_rows::hoist_ubo_rows;
 use super::{Maker, PnModuleRecipe, hex, step};
+use crate::cs_merge::{Merge, cs_merge};
 use crate::msaa_to_1x::meaning;
 use crate::shader_library::pn_shlib_gmem_bindings;
 use crate::*;
@@ -922,6 +923,25 @@ impl Maker {
                 }))
             }),
             PN_MODULE_LAYER => self.layer_shader(sh, r.u as u32),
+            PN_MODULE_MERGED => {
+                let of = PnModuleRecipe {
+                    kind: if r.u | r.s | r.f != 0 {
+                        PN_MODULE_IMAGES
+                    } else {
+                        PN_MODULE_LIBRARY
+                    },
+                    variant: self.compute_variant(sh),
+                    map: 0,
+                    ..*r
+                };
+                let made = self.words(sh, &of, None, None);
+                out.atomics = made.atomics;
+                match (made.words, Merge::from_code(r.map)) {
+                    (Ok(Some(w)), Some(m)) => step(|| cs_merge(&w, m).map(Some)),
+                    (Err(why), _) => Err(why),
+                    _ => Ok(None),
+                }
+            }
             // A task or mesh shader's base words for its compute form: the rewrite of the device's compute stage, not the
             // mesh stage's
             PN_MODULE_COMPUTE_FORM => match variant(None, BASE, &mut out) {
@@ -1144,4 +1164,7 @@ mod kinds {
     pub const PN_MODULE_COMPUTE_FORM: u32 = 10;
     /// The geometry shader behind a vertex shader that selects a layer, for primitives of `u` corners; none: it needs none.
     pub const PN_MODULE_LAYER: u32 = 11;
+    /// The module of a compute pipeline (retyped as `PN_MODULE_IMAGES` says) with several workgroups as one, by `map`
+    /// (`cs_merge::Merge::code`).
+    pub const PN_MODULE_MERGED: u32 = 12;
 }

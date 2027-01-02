@@ -3589,11 +3589,13 @@ void vka_dispatch(vka_dstate *d, const p_dispatch *dp) {
     if (dp->ind) ovl_read(PN_VKB_READ_INDIRECT, dp->ind, 12);
     vka_rw_pre(g_cb);   // DM_VK_RANGE_WATCH
     pn_vkb_rc_begin();   // PEANUTS: DM_VK_RC_GPU: under the render condition the GPU decides (ended after the dispatch by vka_exec.c)
+    uint32_t gx = (uint32_t)dp->x, gy = (uint32_t)dp->y;
+    if (!dp->ind && dp->x > 0 && dp->y > 0 && dp->z > 0) p = (VkPipeline)pn_vkb_dispatch_merged((uint64_t)p, &gx, &gy, (uint32_t)dp->z);   // DM_VK_CS_MERGE
     vk.vkCmdBindPipeline(g_cb, VK_PIPELINE_BIND_POINT_COMPUTE, p);
     if (dp->ind) vk.vkCmdDispatchIndirect(g_cb, ib, io);
     else if (dp->x > 0 && dp->y > 0 && dp->z > 0) {
         if (sb && (uint64_t)dp->x * dp->y * dp->z > ns) spill_dispatch((uint32_t)dp->x, (uint32_t)dp->y, (uint32_t)dp->z, ns);
-        else vk.vkCmdDispatch(g_cb, (uint32_t)dp->x, (uint32_t)dp->y, (uint32_t)dp->z);
+        else vk.vkCmdDispatch(g_cb, gx, gy, (uint32_t)dp->z);
     }
     pn_vkb_diag_dispatch(sh[5]->key, dp->caller, dp->ind ? 0 : (uint64_t)(dp->x > 0 ? dp->x : 0) * (uint64_t)(dp->y > 0 ? dp->y : 0) * (uint64_t)(dp->z > 0 ? dp->z : 0));
     if (sb || vka_nan_on() || DRAW_LIVE_BOOL(dispatch_order, 0)) vka_barrier(g_cb);   // (a spill: frees the shared memory spill buffer for the next dispatch)
