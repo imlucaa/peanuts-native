@@ -371,6 +371,12 @@ pub(crate) fn pn_env_get(key: &str) -> Option<&'static CStr> {
     (!value.is_null()).then(|| unsafe { CStr::from_ptr(value) })
 }
 
+/// `DM_VK_MEMU_SKIP`: opt-in (`1`, default `0`) look-ahead skip of mesh draws matched by `DM_VK_DRAW_SKIP_KEY`.
+pub fn memu_skip() -> bool {
+    static ON: OnceLock<bool> = OnceLock::new();
+    *ON.get_or_init(|| switch("DM_VK_MEMU_SKIP") == Some(true))
+}
+
 /// Clock-poll backoff is opt-in and fixed for the lifetime of the game.
 pub fn yield_clock_mode() -> u32 {
     static MODE: OnceLock<u32> = OnceLock::new();

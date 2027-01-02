@@ -24,7 +24,7 @@ use super::memu::{
     vka_memu_vs_of,
 };
 use super::red;
-use super::replay::{vka_depth_zero, vka_replay_device, vka_rt_live};
+use super::replay::{vka_depth_zero, vka_replay_device, vka_rt_cfg, vka_rt_live, vka_rt_str};
 use super::vk::{
     BIND_COMPUTE, BufferCopy, BufferPart, Handle, MemoryBarrier, STAGE_COMPUTE_SHADER, WriteSet,
     vkCmdBindDescriptorSets, vkCmdBindPipeline, vkCmdCopyBuffer, vkCmdDispatch,
@@ -42,6 +42,7 @@ use crate::exec::meshes::{
 use crate::index::PnVkbIndex;
 use crate::pipeline::layouts::PnVkbLayout;
 use crate::pipeline::shaders::PnVkbReplayShader;
+use rt_config::PnConfigStrId;
 use rt_ir::PDraw;
 use rt_pso::{PnMemuLayout, pn_pso_memu_record};
 use rt_texture::writeback::pn_tex_wbf_view_of_binding;
@@ -620,6 +621,56 @@ fn memu_arg_align() -> bool {
     unsafe { vka_rt_live().as_ref() }.is_none_or(|l| l.memu_arg_align.load(Relaxed))
 }
 
+fn key_in_hex_list(list: &str, key: u64) -> bool {
+    list.split(|c: char| c == ',' || c.is_ascii_whitespace())
+        .filter(|tok| !tok.is_empty())
+        .any(|tok| {
+            let hex = tok
+                .strip_prefix("0x")
+                .or_else(|| tok.strip_prefix("0X"))
+                .unwrap_or(tok);
+            u64::from_str_radix(hex, 16).ok() == Some(key)
+        })
+}
+
+fn should_skip_memu_entry(
+    enabled: bool,
+    live_keys: Option<&str>,
+    cfg_keys: &[u64],
+    ms_key: u64,
+) -> bool {
+    if !enabled {
+        return false;
+    }
+    match live_keys {
+        Some(s) => key_in_hex_list(s, ms_key),
+        None => cfg_keys.contains(&ms_key),
+    }
+}
+
+fn memu_left_out(ms: *mut PnVkbReplayShader) -> bool {
+    if !rt_config::env_store::memu_skip() {
+        return false;
+    }
+    // SAFETY: `ms` is non-null and live when `resolved` is true.
+    let ms_key = unsafe { ms.as_ref() }.map_or(0, |s| s.drawn.key());
+    if ms_key == 0 {
+        return false;
+    }
+    // SAFETY: `vka_rt_str` returns null or a NUL-terminated string; `vka_rt_cfg` returns null or the startup config.
+    unsafe {
+        let raw = vka_rt_str(PnConfigStrId::DrawSkipKey as u32);
+        let live = (!raw.is_null())
+            .then(|| std::ffi::CStr::from_ptr(raw).to_str().ok())
+            .flatten();
+        let cfg_keys: &[u64] = vka_rt_cfg().as_ref().map_or(&[], |c| {
+            let n = (c.draw.draw_skip_nkeys as usize).min(c.draw.draw_skip_keys.len());
+            &c.draw.draw_skip_keys[..n]
+        });
+        should_skip_memu_entry(true, live, cfg_keys, ms_key)
+    }
+}
+
 #[unsafe(no_mangle)]
 extern "C" fn vka_memu_bar_met(kept: c_int) {
     let mut mb = BATCH.lock().unwrap_or_else(|e| e.into_inner());
@@ -813,7 +864,7 @@ unsafe extern "C" fn vka_memu_batch(
             std::slice::from_raw_parts_mut(ptr, REC_WORDS)
         };
         rec.fill(0);
-        if !resolved {
+        if !resolved || memu_left_out(ms) {
             return 1;
         }
         let mi = vka_memu_of(ms);
@@ -1126,5 +1177,45 @@ mod tests {
         assert_eq!(size_of::<PnVkbLayout>(), 24);
         assert_eq!(size_of::<WriteSet>(), 64);
         assert_eq!(size_of::<BufferPart>(), 24);
+    }
+
+    #[test]
+    fn memu_skip_matches_live_and_cfg_keys_when_enabled() {
+        assert!(!should_skip_memu_entry(
+            false,
+            Some("0xdeadbeef"),
+            &[0xdeadbeef],
+            0xdeadbeef
+        ));
+        assert!(should_skip_memu_entry(
+            true,
+            Some("aaaa, 0xDEADBEEF  bbbb"),
+            &[],
+            0xdeadbeef
+        ));
+        assert!(!should_skip_memu_entry(
+            true,
+            Some(""),
+            &[0xdeadbeef],
+            0xdeadbeef
+        ));
+        assert!(!should_skip_memu_entry(
+            true,
+            Some("not-hex,1234"),
+            &[0xdeadbeef],
+            0xdeadbeef
+        ));
+        assert!(should_skip_memu_entry(
+            true,
+            None,
+            &[0x1111, 0xdeadbeef],
+            0xdeadbeef
+        ));
+        assert!(!should_skip_memu_entry(
+            true,
+            None,
+            &[0x1111, 0x2222],
+            0xdeadbeef
+        ));
     }
 }
