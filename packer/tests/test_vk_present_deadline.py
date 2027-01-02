@@ -203,6 +203,7 @@ static VkResult polled;
 #define vka_tex_drop(im) (drops++)
 #define pn_vkb_swapchain_suboptimal(presenter, chain, window) ((void)0)   // crates/rt-vk-backend has its tests
 #define pn_vkb_pane_slot(k,submitted) ((void)(k))
+#define pn_vkb_slow_wait_note(...) ((void)0)
 static void vka_rb_poll(VkFence fence, VkResult r) { (void)fence; polled = r; polls++; }
 static int present(VkResult rb_fw, VkResult r) {
     int k = 0;
@@ -315,6 +316,12 @@ static int pn_sched_acq_fence_use(bool enabled, bool taken, VkResult r) {
 #define pn_sched_acq_wait_step(r,aw,hung) ((r) == VK_TIMEOUT ? 1 : 0)
 #define pn_sched_acq_wait_note(aw,err) ((void)0)
 #define pn_vkb_pane_slot(k,submitted) (published = (submitted))
+#define vka_fence_queued() 0ull
+#define vka_done() 0ull
+#define vka_gate_pending() 0
+static void pn_vkb_slow_wait_note(const char *s, uint64_t dt, uint64_t w, uint64_t q, uint64_t d, uint64_t l, int g) {
+    (void)s; (void)dt; (void)w; (void)q; (void)d; (void)l; (void)g;
+}
 #define vka_rb_poll(f,r) ((void)0)
 #define pthread_mutex_lock(m) (locked = 1)
 #define VRED_ONCE(...) do { static int seen; if (!seen++) logs++; } while (0)
