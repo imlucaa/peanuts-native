@@ -532,7 +532,7 @@ Grounded facts from `peanuts-docs/reference/frame-rate.md` (lines 299 and 685) i
 - Title ID: `0400486024DEC000`.
 - Documented builds: `v65536` (frame-step site `main+0x3af19ec`) and `v131072` (frame-step site `main+0x3b4f05c`).
 - Pacing behavior: whole-vsync frame step (`60` / `30` / `20` fps); framework resets interval each frame (`main+0x4dc0f0` / `main+0x346c5c0`), so variable `fps_decouple` does not help.
-- Known GPU profile note: heavy queue submit on Turnip v32 (`Honor PNM-N49`, 13-24 fps in house scene documented 2026-11-10); exact `main` build hashes and `profile/patches.toml` option IDs live in `davdxpx/peanuts-kits` and must be populated there (placeholders below are marked `TBD_FROM_KITS_REPO`).
+- Known GPU profile note: heavy queue submit on Turnip v32 (`Honor PNM-N49`, 13-24 fps in house scene documented 2026-11-10); exact `main` build hashes and `profile/patches.toml` option IDs live in `davdxpx/peanuts-kits` and must be populated there (placeholder below is marked `<option_id>`).
 
 ```toml
 # pilot excerpt for peanuts-kits: 0400486024DEC000/profile/runtime.toml
@@ -642,7 +642,7 @@ default = 1.0
 unit = "x"
 bind = { kind = "kit_param", slot = 0, encoding = "f32" }
 
-# Example patch_option control: option_id verified against TBD_FROM_KITS_REPO profile/patches.toml
+# Example patch_option control: verify option_id against profile/patches.toml in davdxpx/peanuts-kits
 # [[controls]]
 # id = "oot_wide_aspect"
 # kind = "toggle"
@@ -651,7 +651,7 @@ bind = { kind = "kit_param", slot = 0, encoding = "f32" }
 # apply = "restart"
 # capability = "typed_patches"
 # default = false
-# bind = { kind = "patch_option", option_id = "TBD_FROM_KITS_REPO" }
+# bind = { kind = "patch_option", option_id = "<option_id>" }
 
 [[device_rules]]
 id = "oot_low_mem_safe"
