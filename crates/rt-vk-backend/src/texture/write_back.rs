@@ -565,6 +565,9 @@ impl Tex {
             let (mem, len, serial, last_frame) =
                 ((*im).mem, (*im).L.size, (*im).serial, (*im).last_frame);
             let idle_layers = super::limit::idle_wb_pending_tiled(serial, im.addr(), last_frame);
+            if idle_layers.is_some() && self.storage_taken(c, &*im) {
+                return (cmd, false); // no level went: the entry ends as cancelled, the image stays the GPU's
+            }
             if let Some(n_layers) = idle_layers.filter(|&n| n > 1) {
                 let at = mem.addr() as u64;
                 let mut any_went = false;

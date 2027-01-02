@@ -356,6 +356,7 @@ struct IdleWbSkips {
     inv_wg: u32,
     inv_stage: u32,
     inv_other: u32,
+    taken: u32,
     wb_due: u32,
     top_serial: u64,
     top_bytes: u64,
@@ -443,7 +444,7 @@ impl IdleWbSkips {
             String::new()
         };
         format!(
-            "ctl: idle write-back skips (frame {}): not_idle={} waits={} holds={} busy={} rsc={} fam={} z={} tf={} base={} special={} already={} cap={} lin_pool={} kind_lv={} pflags={} kind={} cover={}{cover_detail}{inv_detail} wb_due={}{top}",
+            "ctl: idle write-back skips (frame {}): not_idle={} waits={} holds={} busy={} rsc={} fam={} z={} tf={} base={} special={} already={} cap={} lin_pool={} kind_lv={} pflags={} kind={} cover={}{cover_detail}{inv_detail} taken={} wb_due={}{top}",
             self.frame,
             self.not_idle,
             self.waits,
@@ -462,6 +463,7 @@ impl IdleWbSkips {
             self.pflags,
             self.kind,
             self.cover,
+            self.taken,
             self.wb_due,
         )
     }
@@ -470,12 +472,15 @@ impl IdleWbSkips {
 #[derive(Default)]
 struct IdleWbState {
     pending: Vec<IdleWbPending>,
+    /// What lay under a newer image: serial and last use. Not asked again until it is used.
+    taken: Vec<(u64, u64)>,
     next_sweep_frame: u64,
     last_skips: IdleWbSkips,
 }
 
 static IDLE_WB: Mutex<IdleWbState> = Mutex::new(IdleWbState {
     pending: Vec::new(),
+    taken: Vec::new(),
     next_sweep_frame: 0,
     last_skips: IdleWbSkips {
         frame: 0,
@@ -507,6 +512,7 @@ static IDLE_WB: Mutex<IdleWbState> = Mutex::new(IdleWbState {
         inv_wg: 0,
         inv_stage: 0,
         inv_other: 0,
+        taken: 0,
         wb_due: 0,
         top_serial: 0,
         top_bytes: 0,
@@ -600,6 +606,43 @@ fn idle_wb_skips_line() -> String {
 
 fn idle_wb_fence_for_queue(recorded: u64, fence_last: u64) -> u64 {
     recorded.max(fence_last)
+}
+
+/// Whether the storage of `im`, which the GPU wrote and nothing used for a while, is `other`'s by now: a newer image lies over
+/// it that is not another view of the same texture, or that the GPU wrote as well.
+fn takes_storage(other: &PnTexImg, im: &PnTexImg) -> bool {
+    let range = |i: &PnTexImg| -> Option<(u64, u64)> {
+        let start = i.mem.addr() as u64;
+        Some((start, start.checked_add(i.L.size)?))
+    };
+    let (Some((a, a_end)), Some((b, b_end))) = (range(im), range(other)) else {
+        return false;
+    };
+    let same = other.mem == im.mem
+        && other.L.size == im.L.size
+        && other.d.format as u32 == im.d.format as u32
+        && (other.w, other.h, other.levels, other.layers) == (im.w, im.h, im.levels, im.layers);
+    !other.mem.is_null()
+        && a < b_end
+        && b < a_end
+        && (other.serial > im.serial || other.last_frame > im.last_frame)
+        && (other.gpu_owned != 0 || !same)
+}
+
+/// Whether the CPU wrote into the storage of `im` after its last upload, or may have: where its writes are not followed.
+///
+/// # Safety
+/// `im.span` must be null or from `pn_mem_dirty_span`.
+unsafe fn cpu_wrote_since(im: &PnTexImg) -> bool {
+    // SAFETY: the caller's contract.
+    unsafe {
+        rt_memory::dirty::pn_mem_dirty_since_span(
+            im.span,
+            im.mem.cast(),
+            im.L.size as usize,
+            im.stamp,
+        ) != 0
+    }
 }
 
 /// Parses startup `DM_VK_TEX_MIP_WRITEBACK` using `parse_c_bool`-compatible values.
@@ -1325,6 +1368,42 @@ impl Tex {
         Ok(())
     }
 
+    /// Whether an idle write-back of `im` would overwrite what came into its storage since: the CPU wrote there after the last
+    /// upload (or may have, where its writes are not followed), or the storage is another image's by now. After Alpine's
+    /// `tiled_wb_record` (GPL-3.0).
+    pub(super) unsafe fn storage_taken(&self, c: *mut PnTexCache, im: &PnTexImg) -> bool {
+        // SAFETY: a live image and the cache, with the cache's lock; `span` is from `pn_mem_dirty_span`.
+        unsafe { cpu_wrote_since(im) || self.lies_under(c, im) }
+    }
+
+    /// Whether [`takes_storage`] holds for any live image: walks them all.
+    unsafe fn lies_under(&self, c: *mut PnTexCache, im: &PnTexImg) -> bool {
+        static SAID: AtomicU32 = AtomicU32::new(0);
+        // SAFETY: the live images, with the cache's lock. `im` does not take its own storage: neither newer nor used later.
+        let other = unsafe {
+            (*c).live()
+                .iter()
+                .map(|&o| &*o)
+                .find(|o| takes_storage(o, im))
+        };
+        if let Some(o) = other
+            && some(&SAID, 16)
+        {
+            self.log(format!(
+                "idle write-back left out: serial {} {}x{} format {} lies under the newer serial {} {}x{} format {}",
+                im.serial,
+                im.w,
+                im.h,
+                Hex(u64::from(im.d.format as u32)),
+                o.serial,
+                o.w,
+                o.h,
+                Hex(u64::from(o.d.format as u32))
+            ));
+        }
+        other.is_some()
+    }
+
     /// Opt-in two-phase idle GPU-written texture write-back (`DM_VK_IMG_IDLE_WB=1`).
     ///
     /// Phase 2 checks previously queued write-backs whose copy submission fence has completed
@@ -1434,6 +1513,7 @@ impl Tex {
             .gw_seq
             // SAFETY: a plain query.
             .map_or(0, |f| unsafe { f() });
+        let known = std::mem::take(&mut state.taken);
         // SAFETY: the live images while holding the cache lock.
         for &at in unsafe { (*c).live() } {
             if state.pending.len() >= IDLE_WB_MAX_PENDING {
@@ -1573,6 +1653,19 @@ impl Tex {
                 }
                 IdleWbKind::Tiled
             };
+            let id = (im.serial, im.last_frame);
+            // SAFETY: cache lock is held and `at` is a valid live image.
+            let wrote = unsafe { cpu_wrote_since(im) };
+            // SAFETY: as above.
+            let covered = !wrote && (known.contains(&id) || unsafe { self.lies_under(c, im) });
+            if wrote || covered {
+                if covered {
+                    state.taken.push(id);
+                }
+                skips.taken += 1;
+                skips.note_top(im.serial, im.bytes, "taken", false);
+                continue;
+            }
             let (serial, last_frame, prev_wb_fence, levels, layers) =
                 (im.serial, im.last_frame, im.wb_fence, im.levels, im.layers);
             // SAFETY: cache lock is held and `at` is a valid live image.
@@ -2537,6 +2630,90 @@ mod tests {
             }),
             super::super::write_back::IdleWbCheck::Kind
         );
+    }
+
+    fn ground(serial: u64, at: usize, size: u64, format: i32) -> PnTexImg {
+        // SAFETY: plain data, for which all zero is a value.
+        let mut im: PnTexImg = unsafe { std::mem::zeroed() };
+        (im.serial, im.last_frame) = (serial, 100);
+        im.mem = std::ptr::without_provenance(at);
+        im.L.size = size;
+        im.d.format = format;
+        (im.w, im.h, im.levels, im.layers) = (260, 260, 1, 1);
+        im
+    }
+
+    #[test]
+    fn an_idle_write_back_leaves_what_took_the_storage_since() {
+        const AT: usize = 0x10_0000;
+        const SIZE: u64 = 0x2_0000;
+        let old = ground(7, AT, SIZE, 0xd);
+        assert!(!takes_storage(&old, &old));
+        // heights of a newer texture, in the same place or over a part of it
+        assert!(takes_storage(&ground(8, AT, 2 * SIZE, 0xa), &old));
+        assert!(takes_storage(&ground(8, AT + 0x1_0000, SIZE, 0xa), &old));
+        assert!(takes_storage(&ground(8, AT - 0x1_0000, SIZE, 0xd), &old));
+        // side by side, or without storage
+        assert!(!takes_storage(
+            &ground(8, AT + SIZE as usize, SIZE, 0xa),
+            &old
+        ));
+        assert!(!takes_storage(
+            &ground(8, AT - SIZE as usize, SIZE, 0xa),
+            &old
+        ));
+        assert!(!takes_storage(&ground(8, 0, 2 * AT as u64, 0xa), &old));
+        // an older texture only when it was used after this one
+        let mut older = ground(6, AT, SIZE, 0xa);
+        assert!(!takes_storage(&older, &old));
+        older.last_frame = 101;
+        assert!(takes_storage(&older, &old));
+        // the same texture made again wants what the GPU wrote, unless the GPU wrote that one too
+        let mut again = ground(8, AT, SIZE, 0xd);
+        assert!(!takes_storage(&again, &old));
+        again.gpu_owned = 1;
+        assert!(takes_storage(&again, &old));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn an_idle_write_back_leaves_what_the_cpu_wrote_since() {
+        use rt_memory::dirty::*;
+        extern "C" fn no_skip() -> c_int {
+            0
+        }
+        let size = 1 << 18;
+        let layout = std::alloc::Layout::from_size_align(size, 1 << 16).unwrap();
+        // SAFETY: a size that is not 0.
+        let pool = unsafe { std::alloc::alloc_zeroed(layout) };
+        let setup = PnMemDirtySetup {
+            block_kb: 0,
+            block_at: 0,
+            fault_run_kb: 0,
+            fault_sites: false,
+            skip_chunks: no_skip,
+        };
+        // SAFETY: complete; the pool is this test's.
+        unsafe { pn_mem_dirty_start(&setup) };
+        let mut im = ground(7, 0, 1 << 17, 0xd);
+        im.mem = pool.cast_const();
+        // SAFETY: `span` is null or the tracker's, here to the end.
+        unsafe {
+            assert!(cpu_wrote_since(&im), "no pool: nobody follows the writes");
+            pn_mem_dirty_add(pool.cast(), size);
+            im.span = pn_mem_dirty_span(im.mem.cast(), 1 << 17);
+            assert!(!im.span.is_null());
+            assert!(cpu_wrote_since(&im), "never uploaded: not followed yet");
+            im.stamp = pn_mem_dirty_now();
+            pn_mem_dirty_protect(im.mem.cast(), 1 << 17);
+            assert!(!cpu_wrote_since(&im));
+            pn_mem_dirty_before_write(pool.add(1 << 17).cast(), 64);
+            assert!(!cpu_wrote_since(&im), "beside it");
+            pn_mem_dirty_before_write(pool.add(0x8000).cast(), 64);
+            assert!(cpu_wrote_since(&im));
+            pn_mem_dirty_remove(pool.cast(), size);
+            std::alloc::dealloc(pool, layout);
+        }
     }
 
     #[test]
