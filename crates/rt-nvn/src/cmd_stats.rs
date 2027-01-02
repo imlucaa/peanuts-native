@@ -48,6 +48,65 @@ const NONE: Counts = Counts {
     ops: [(0, 0); OPS],
 };
 
+impl Counts {
+    fn grant(&mut self, bytes: u64) {
+        self.grants += 1;
+        self.granted += bytes;
+        self.least = if self.least == 0 {
+            bytes
+        } else {
+            self.least.min(bytes)
+        };
+        self.most = self.most.max(bytes);
+    }
+
+    /// The counts up to this frame, when a line is due: counting starts anew.
+    fn due(&mut self, frame: u64) -> Option<Self> {
+        if frame.wrapping_sub(self.since) < FRAMES {
+            return None;
+        }
+        let since = frame;
+        Some(std::mem::replace(self, Self { since, ..NONE }))
+    }
+
+    fn line(&self, frame: u64) -> String {
+        let frames = (frame - self.since) as f64;
+        let each = |n: u64| n as f64 / frames;
+        let kb = |n: u64| n as f64 / 1024.0;
+        let mut ops: Vec<_> = (0..)
+            .zip(self.ops)
+            .filter(|(_, (_, bytes))| *bytes > 0)
+            .collect();
+        ops.sort_by_key(|&(_, (_, bytes))| std::cmp::Reverse(bytes));
+        let mut largest = String::new();
+        for (op, (n, bytes)) in ops.into_iter().take(LARGEST) {
+            let _ = write!(
+                largest,
+                " op {op}: {:.0} × {:.0} bytes = {:.1} KB;",
+                each(n),
+                bytes as f64 / n as f64,
+                each(bytes) / 1024.0
+            );
+        }
+        format!(
+            "[nvn] command memory up to frame {frame}: recorded per frame {:.1} KB / {:.0} records; segments from the game per frame {:.2}, mean {:.1} KB each (min {:.1} / max {:.1}); out-of-memory callbacks per frame {:.2}; host-lent segments per frame {:.3}; segment tails dropped on a switch per frame {:.1} KB | per frame{largest}",
+            each(self.bytes) / 1024.0,
+            each(self.records),
+            each(self.grants),
+            if self.grants == 0 {
+                0.0
+            } else {
+                self.granted as f64 / self.grants as f64 / 1024.0
+            },
+            kb(self.least),
+            kb(self.most),
+            each(self.callbacks),
+            each(self.lent),
+            each(self.dropped) / 1024.0
+        )
+    }
+}
+
 static ON: AtomicBool = AtomicBool::new(false);
 static COUNTS: Mutex<Counts> = Mutex::new(NONE);
 
@@ -59,14 +118,7 @@ fn counts() -> Option<MutexGuard<'static, Counts>> {
 
 pub(crate) fn granted(bytes: u64) {
     if let Some(mut c) = counts() {
-        c.grants += 1;
-        c.granted += bytes;
-        c.least = if c.least == 0 {
-            bytes
-        } else {
-            c.least.min(bytes)
-        };
-        c.most = c.most.max(bytes);
+        c.grant(bytes);
     }
 }
 
@@ -113,48 +165,77 @@ pub(crate) fn record(size: u32) {
 
 /// The line, when it is due at this frame.
 pub extern "C" fn pn_nvn_cs_frame(frame: u64) {
-    let Some(mut counts) = counts() else {
-        return;
-    };
-    if frame.wrapping_sub(counts.since) < FRAMES {
-        return;
+    let due = counts().and_then(|mut c| c.due(frame));
+    if let Some(c) = due {
+        log(format_args!("{}", c.line(frame)));
     }
-    let since = frame;
-    let c = std::mem::replace(&mut *counts, Counts { since, ..NONE });
-    drop(counts);
+}
 
-    let frames = (frame - c.since) as f64;
-    let each = |n: u64| n as f64 / frames;
-    let kb = |n: u64| n as f64 / 1024.0;
-    let mut ops: Vec<_> = (0..)
-        .zip(c.ops)
-        .filter(|(_, (_, bytes))| *bytes > 0)
-        .collect();
-    ops.sort_by_key(|&(_, (_, bytes))| std::cmp::Reverse(bytes));
-    let mut largest = String::new();
-    for (op, (n, bytes)) in ops.into_iter().take(LARGEST) {
-        let _ = write!(
-            largest,
-            " op {op}: {:.0} × {:.0} bytes = {:.1} KB;",
-            each(n),
-            bytes as f64 / n as f64,
-            each(bytes) / 1024.0
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_line_is_due_every_300_frames_and_counting_starts_anew() {
+        let mut c = NONE;
+        c.records = 7;
+        assert!(c.due(299).is_none());
+        assert_eq!(c.due(300).unwrap().records, 7);
+        assert_eq!((c.since, c.records), (300, 0));
+        assert!(c.due(599).is_none() && c.due(600).is_some());
+    }
+
+    #[test]
+    fn the_smallest_and_the_largest_segment_are_kept() {
+        let mut c = NONE;
+        for bytes in [4096, 1024, 65536, 2048] {
+            c.grant(bytes);
+        }
+        assert_eq!((c.grants, c.granted), (4, 72704));
+        assert_eq!((c.least, c.most), (1024, 65536));
+    }
+
+    #[test]
+    fn the_line_has_what_a_frame_takes_since_the_last_one() {
+        let mut c = Counts {
+            since: 300,
+            bytes: 300 * 2048,
+            records: 300 * 12,
+            callbacks: 150,
+            lent: 3,
+            dropped: 300 * 512,
+            ..NONE
+        };
+        c.grant(1024);
+        c.grant(3072);
+        c.ops[5] = (600, 600 * 64);
+        assert_eq!(
+            c.line(600),
+            "[nvn] command memory up to frame 600: recorded per frame 2.0 KB / 12 records; \
+             segments from the game per frame 0.01, mean 2.0 KB each (min 1.0 / max 3.0); \
+             out-of-memory callbacks per frame 0.50; host-lent segments per frame 0.010; \
+             segment tails dropped on a switch per frame 0.5 KB | per frame \
+             op 5: 2 × 64 bytes = 0.1 KB;"
         );
     }
-    log(format_args!(
-        "[nvn] command memory up to frame {frame}: recorded per frame {:.1} KB / {:.0} records; segments from the game per frame {:.2}, mean {:.1} KB each (min {:.1} / max {:.1}); out-of-memory callbacks per frame {:.2}; host-lent segments per frame {:.3}; segment tails dropped on a switch per frame {:.1} KB | per frame{largest}",
-        each(c.bytes) / 1024.0,
-        each(c.records),
-        each(c.grants),
-        if c.grants == 0 {
-            0.0
-        } else {
-            c.granted as f64 / c.grants as f64 / 1024.0
-        },
-        kb(c.least),
-        kb(c.most),
-        each(c.callbacks),
-        each(c.lent),
-        each(c.dropped) / 1024.0
-    ));
+
+    #[test]
+    fn the_line_names_the_eight_largest_types_by_their_bytes() {
+        let mut c = NONE;
+        for (op, of) in (0..).zip(&mut c.ops).take(11) {
+            *of = (1, 100 * op);
+        }
+        let line = c.line(300);
+        let named: Vec<_> = line.split(" op ").skip(1).collect();
+        let named: Vec<_> = named.iter().map(|s| s.split(':').next().unwrap()).collect();
+        assert_eq!(named, ["10", "9", "8", "7", "6", "5", "4", "3"]);
+    }
+
+    #[test]
+    fn a_line_without_segments_has_no_mean() {
+        assert!(
+            NONE.line(300)
+                .contains("mean 0.0 KB each (min 0.0 / max 0.0)")
+        );
+    }
 }
